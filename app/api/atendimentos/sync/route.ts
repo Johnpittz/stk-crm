@@ -93,18 +93,23 @@ export async function GET(request: NextRequest) {
 
     // Se sincronizou alguma mensagem, atualiza o atendimento
     if (syncadas > 0) {
-      // Pega a última mensagem sincronizada para atualizar o atendimento
-      const ultimaMsg = mensagensBC[mensagensBC.length - 1];
-      const remetenteUltima = ultimaMsg.direction === "outgoing" ? "vendedor" : "cliente";
+      // Última mensagem COM texto: a lista do BotConversa pode terminar em
+      // mídia sem corpo ("") — usá-la gravava preview vazio no atendimento.
+      const ultimaMsg = [...mensagensBC]
+        .reverse()
+        .find((m) => m.text?.trim());
+      const remetenteUltima = ultimaMsg?.direction === "outgoing" ? "vendedor" : "cliente";
 
-      await supabase
-        .from("atendimentos")
-        .update({
-          ultima_mensagem: ultimaMsg.text,
-          ultima_mensagem_data: new Date().toISOString(),
-          ultima_mensagem_remetente: remetenteUltima,
-        })
-        .eq("id", atendimentoId);
+      if (ultimaMsg) {
+        await supabase
+          .from("atendimentos")
+          .update({
+            ultima_mensagem: ultimaMsg.text.trim(),
+            ultima_mensagem_data: new Date().toISOString(),
+            ultima_mensagem_remetente: remetenteUltima,
+          })
+          .eq("id", atendimentoId);
+      }
     }
 
     return NextResponse.json({ syncadas });

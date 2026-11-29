@@ -318,10 +318,13 @@ export function PainelContato({ atendimento, onFechar, onMarcarConcluido, onEtiq
         setMostrarFormEnriquecer(false);
         setMensagemErro(null);
         setMensagemSucesso(null);
+        // a busca de etiquetas é estado do usuário: só limpa ao TROCAR de
+        // conversa — no poll o objeto vem novo com o mesmo id e apagar aqui
+        // limpava o que a pessoa estava digitando
+        setEtiquetasBusca("");
       }
       // Estes sempre atualizam (mesmo durante polling)
       fetchEtiquetas();
-      setEtiquetasBusca("");
       setClienteIdLocal(atendimento.cliente_id || null);
 
       // Verificar se telefone já existe e vincular automaticamente (só se NÃO tem cliente vinculado)

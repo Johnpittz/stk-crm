@@ -30,12 +30,17 @@ export function ToggleIA() {
     setSalvando(true);
     const novoEstado = !ligado;
     try {
-      await fetch("/api/config/ia-toggle", {
+      const res = await fetch("/api/config/ia-toggle", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ligado: novoEstado }),
       });
-      setLigado(novoEstado);
+      // Só troca o estado na tela se o servidor gravou (res.ok);
+      // PUT recusado (500) mantém o estado anterior — a rota devolve
+      // {error} nesse caso e o banco continua com o valor velho.
+      if (res.ok) {
+        setLigado(novoEstado);
+      }
     } catch {
       // Mantém estado anterior em caso de erro
     } finally {

@@ -97,8 +97,17 @@ export default function AtendimentoPage() {
     chatIdRef.current = atendimentoChat?.id || "";
   }, [atendimentoChat?.id]);
 
-  // Cleanup ref
+  // Cleanup ref — e REARMA no montar.
+  // 28/11: só o cleanup existia e nada voltava `current` para `true`. O Next
+  // 14 liga o React StrictMode por padrão, e o React 18 roda
+  // montar → desmontar → montar SEM reexecutar o corpo do componente — o
+  // `useRef(true)` inicial não roda de novo, o ref ficava `false` para
+  // sempre, e TODO fetchPageData era descartado em
+  // `if (!mountedRef.current) return;` (o loader também não saía, pela
+  // mesma guarda no finally). Sintoma na tela: "Todas (0)" + "Carregando..."
+  // eternos mesmo com a API devolvendo 200 conversas.
   useEffect(() => {
+    mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 

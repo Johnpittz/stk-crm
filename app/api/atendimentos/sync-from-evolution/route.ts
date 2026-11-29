@@ -63,14 +63,14 @@ function extrairTelefone(remoteJid: string): string {
   return (remoteJid || "").replace("@s.whatsapp.net", "").replace("@lid", "");
 }
 
-function extrairConteudo(msg: any): { conteudo: string; mediaType: string | null; mediaUrl: string | null } {
+function extrairConteudo(msg: any): { conteudo: string; mediaType: string | null; mediaUrl: string | null; fileName?: string | null } {
   const message = msg.message || {};
   if (message.conversation) return { conteudo: message.conversation, mediaType: null, mediaUrl: null };
   if (message.extendedTextMessage?.text) return { conteudo: message.extendedTextMessage.text, mediaType: null, mediaUrl: null };
   if (message.imageMessage) return { conteudo: "[Imagem]", mediaType: "image", mediaUrl: message.imageMessage.url || null };
   if (message.audioMessage) return { conteudo: "[Áudio]", mediaType: "audio", mediaUrl: message.audioMessage.url || null };
   if (message.videoMessage) return { conteudo: "[Vídeo]", mediaType: "video", mediaUrl: message.videoMessage.url || null };
-  if (message.documentMessage) return { conteudo: `[Documento] ${message.documentMessage.fileName || ""}`, mediaType: "document", mediaUrl: message.documentMessage.url || null };
+  if (message.documentMessage) return { conteudo: `[Documento] ${message.documentMessage.fileName || ""}`, mediaType: "document", mediaUrl: message.documentMessage.url || null, fileName: message.documentMessage.fileName || null };
   if (message.stickerMessage) return { conteudo: "[Sticker]", mediaType: "sticker", mediaUrl: message.stickerMessage.url || null };
   if (message.buttonsResponseMessage?.selectedButtonId) return { conteudo: message.buttonsResponseMessage.selectedButtonId, mediaType: null, mediaUrl: null };
   if (message.listResponseMessage?.singleSelectReply?.selectedRowId) return { conteudo: message.listResponseMessage.singleSelectReply.selectedRowId, mediaType: null, mediaUrl: null };
@@ -158,7 +158,7 @@ export async function POST(request: NextRequest) {
             continue;
           }
           
-          const { conteudo, mediaType, mediaUrl } = extrairConteudo(msg);
+          const { conteudo, mediaType, mediaUrl, fileName } = extrairConteudo(msg);
           if (!conteudo && !mediaType) {
             totalIgnoradas++;
             continue;
@@ -173,6 +173,7 @@ export async function POST(request: NextRequest) {
             conteudo: conteudoFinal,
             media_url: mediaUrl || null,
             media_type: mediaType || null,
+            file_name: fileName || null,
             enviada_por: fromMe ? (atendimento.vendedor_id || null) : null,
             whatsapp_message_id: waMsgId,
             // Usar timestamp original do WhatsApp se disponível
@@ -191,19 +192,20 @@ export async function POST(request: NextRequest) {
             erros.push(error.message);
           } else {
             totalInseridas += novasMsgs.length;
+
+            // Atualizar preview (1 query!) — SÓ se o insert passou: senão a
+            // lista mostraria mensagem que não existe no chat.
+            const ultima = novasMsgs[novasMsgs.length - 1];
+            await supabase
+              .from("atendimentos")
+              .update({
+                ultima_mensagem: ultima.conteudo,
+                ultima_mensagem_data: new Date().toISOString(),
+                ultima_mensagem_remetente: ultima.remetente,
+                nao_lido: ultima.remetente === "cliente",
+              })
+              .eq("id", atendimento.id);
           }
-          
-          // Atualizar preview (1 query!)
-          const ultima = novasMsgs[novasMsgs.length - 1];
-          await supabase
-            .from("atendimentos")
-            .update({
-              ultima_mensagem: ultima.conteudo,
-              ultima_mensagem_data: new Date().toISOString(),
-              ultima_mensagem_remetente: ultima.remetente,
-              nao_lido: ultima.remetente === "cliente",
-            })
-            .eq("id", atendimento.id);
         }
       }
     }

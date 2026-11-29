@@ -55,7 +55,14 @@ export async function POST(
   let valor: number | null = null;
   let consumo: number | null = null;
   if (mime === "application/pdf" || nome.toLowerCase().endsWith(".pdf")) {
-    const texto = (await extrairTextoPdf(buffer)) || "";
+    // PDF corrompido não derruba o passo 1: sem texto a conta entra como
+    // Pendente, igual a foto (a "Análise da conta" completa depois).
+    let texto = "";
+    try {
+      texto = (await extrairTextoPdf(buffer)) || "";
+    } catch {
+      texto = "";
+    }
     const dados = extrairDadosConta(texto);
     valor = dados.valor;
     consumo = dados.consumo;

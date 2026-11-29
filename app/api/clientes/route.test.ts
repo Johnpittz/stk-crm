@@ -101,3 +101,99 @@ describe("POST /api/clientes — criação + log", () => {
     expect(linha.vendedor_responsavel_id).toBe("ven-9");
   });
 });
+
+/**
+ * 28/11 — GUARDA DE DUPLICIDADE (medido em produção: dois clientes com o
+ * MESMO CNPJ criados 13s aparte). O POST não tinha nenhuma checagem antes
+ * do .insert(). Aqui vale a MESMA régua do /api/clientes/check-duplicate:
+ * compara só os dígitos do CPF/CNPJ (máscara fora), dos dois lados.
+ */
+describe("POST /api/clientes — guarda de duplicidade (409)", () => {
+  it("segundo POST com o MESMO documento responde 409 e NÃO insere de novo", async () => {
+    const primeiro = await POST(
+      req({ nome_razao_social: "Padaria Central", cpf_cnpj: "11222333000181" })
+    );
+    expect(primeiro.status).toBe(201);
+    expect(cenario.tabelas.clientes).toHaveLength(1);
+
+    const segundo = await POST(
+      req({ nome_razao_social: "Outra Razão Social", cpf_cnpj: "11222333000181" })
+    );
+    expect(segundo.status).toBe(409);
+    // nada foi gravado: a guarda roda ANTES do insert
+    expect(cenario.tabelas.clientes).toHaveLength(1);
+    // a primeira criação continua 201 (acima) e a trilha não é gravada
+    expect(cenario.tabelas.cliente_auditoria ?? []).toHaveLength(1);
+  });
+
+  it("a mensagem é legível e aponta o cliente conflitante", async () => {
+    await POST(
+      req({ nome_razao_social: "Padaria Central", cpf_cnpj: "11222333000181" })
+    );
+    const res = await POST(
+      req({ nome_razao_social: "Duplicada Ltda", cpf_cnpj: "11222333000181" })
+    );
+    const body = await res.json();
+    expect(body.error).toContain("Já existe cliente com este CPF/CNPJ");
+    expect(body.error).toContain("Padaria Central");
+    expect(body.clienteNome).toBe("Padaria Central");
+    expect(body.clienteId).toBe(cenario.tabelas.clientes[0].id);
+  });
+
+  it("conflito por MÁSCARA divergente: linha salva com máscara, POST sem pontuação", async () => {
+    cenario.tabelas.clientes = [
+      { id: "c1", nome_razao_social: "Loja Norte", cnpj_cpf: "11.222.333/0001-81" },
+    ];
+    const res = await POST(
+      req({ nome_razao_social: "Nova Loja Norte", cpf_cnpj: "11222333000181" })
+    );
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.error).toContain("Loja Norte");
+    expect(cenario.tabelas.clientes).toHaveLength(1);
+  });
+
+  it("conflito inverso: linha salva sem máscara, POST com máscara", async () => {
+    cenario.tabelas.clientes = [
+      { id: "c2", nome_razao_social: "Loja Sul", cnpj_cpf: "11222333000181" },
+    ];
+    const res = await POST(
+      req({ nome_razao_social: "Cópia Loja Sul", cpf_cnpj: "11.222.333/0001-81" })
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("Loja Sul");
+    expect(cenario.tabelas.clientes).toHaveLength(1);
+  });
+
+  it("cliente SEM documento nunca é bloqueado (dois POSTs seguem 201)", async () => {
+    const a = await POST(req({ nome_razao_social: "Sem Doc Um" }));
+    const b = await POST(req({ nome_razao_social: "Sem Doc Dois" }));
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    expect(cenario.tabelas.clientes).toHaveLength(2);
+  });
+
+  it("documento diferente não é bloqueado", async () => {
+    await POST(
+      req({ nome_razao_social: "Empresa A", cpf_cnpj: "11222333000181" })
+    );
+    const res = await POST(
+      req({ nome_razao_social: "Empresa B", cpf_cnpj: "11222333000199" })
+    );
+    expect(res.status).toBe(201);
+    expect(cenario.tabelas.clientes).toHaveLength(2);
+  });
+
+  it("documento que só existe em clientes_reciee também conta como duplicidade", async () => {
+    // mesma cascata do check-duplicate (clientes → clientes_reciee)
+    cenario.tabelas.clientes_reciee = [
+      { id: "r1", nome: "Reciee Ltda", cpf_cnpj: "98765432000111" },
+    ];
+    const res = await POST(
+      req({ nome_razao_social: "Importada Ltda", cpf_cnpj: "98.765.432/0001-11" })
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("Reciee Ltda");
+    expect(cenario.tabelas.clientes).toHaveLength(0);
+  });
+});

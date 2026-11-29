@@ -25,6 +25,16 @@ export interface CenarioFake {
     tabelaQuebrada: string | null;
     /** simula "não consegui criar o bucket" */
     bucketIndisponivel: boolean;
+    /**
+     * simula erro do PostgREST numa operação (ex.: 23505 unique violation,
+     * 500 genérico). `operacao` casa com o tipo da mutação no builder ou
+     * "select" quando não há mutação.
+     */
+    erroSimulado: {
+      tabela: string;
+      operacao: "select" | "insert" | "update" | "delete" | "upsert";
+      error: Registro;
+    } | null;
     buckets: Set<string>;
     arquivos: Map<string, Uint8Array>;
     uploads: string[];
@@ -44,6 +54,18 @@ export interface CenarioFake {
   limpar: () => void;
 }
 
+/**
+ * Compara `.ilike(col, '%termo%')` (case-insensitive) e aceita o "!" do
+ * not-ilike; padrão vazio casa tudo, como no PostgREST.
+ */
+function parseIlike(bruto: string): { negar: boolean; termo: string } {
+  const p = String(bruto ?? "");
+  const negar = p.startsWith("!");
+  const semPrefixo = negar ? p.slice(1) : p;
+  const termo = semPrefixo.replace(/^%+|%+$/g, "").toLowerCase();
+  return { negar, termo };
+}
+
 function criarCenario(): CenarioFake {
   const tabelas: Record<string, Registro[]> = {
     profiles: [],
@@ -59,6 +81,7 @@ function criarCenario(): CenarioFake {
     seq: 0,
     tabelaQuebrada: null,
     bucketIndisponivel: false,
+    erroSimulado: null,
     buckets: new Set<string>(["propostas"]),
     arquivos: new Map<string, Uint8Array>(),
     uploads: [],
@@ -81,6 +104,16 @@ function criarCenario(): CenarioFake {
         ? { message: `relation "public.${tabela}" does not exist`, code: "42P01" }
         : null;
 
+    /** erroTabela + erroSimulado (23505, 500…) conforme a operação em curso. */
+    const erroOperacao = () => {
+      const erro = erroTabela();
+      if (erro) return erro;
+      const sim = estado.erroSimulado;
+      if (!sim || sim.tabela !== tabela) return null;
+      const operacao = est.mutacao?.tipo ?? "select";
+      return sim.operacao === operacao ? sim.error : null;
+    };
+
     const filtrar = (): Registro[] => {
       let linhas = [...(tabelas[tabela] ?? [])];
       for (const f of est.filtros) {
@@ -89,6 +122,38 @@ function criarCenario(): CenarioFake {
           if (f.tipo === "in") return (f.valor as any[]).includes(l[f.campo]);
           if (f.tipo === "gte")
             return l[f.campo] != null && l[f.campo] >= f.valor;
+          if (f.tipo === "lte")
+            return l[f.campo] != null && l[f.campo] <= f.valor;
+          /** PostgREST `or=(a,b)`: alguma cláusula `campo.op.valor` casa? */
+          if (f.tipo === "or")
+            return String(f.valor).split(",").some((clausula: string) => {
+              const [campo, op, ...resto] = clausula.split(".");
+              const valor = resto.join(".");
+              if (op === "eq") return l[campo] === valor;
+              if (op === "neq") return l[campo] !== valor;
+              if (op === "is")
+                return valor === "null" ? l[campo] == null : l[campo] != null;
+              if (op === "gte") return l[campo] != null && l[campo] >= valor;
+              if (op === "lte") return l[campo] != null && l[campo] <= valor;
+              if (op === "ilike") {
+                const v = l[campo];
+                if (typeof v !== "string") return false;
+                const { negar, termo } = parseIlike(valor);
+                if (!termo.length) return !negar;
+                const bate = v.toLowerCase().includes(termo);
+                return negar ? !bate : bate;
+              }
+              return false;
+            });
+          if (f.tipo === "ilike") {
+            const v = l[f.campo];
+            if (typeof v !== "string") return false;
+            const { negar, termo } = parseIlike(String(f.valor ?? ""));
+            const achou = termo.length
+              ? (negar ? !v.toLowerCase().includes(termo) : v.toLowerCase().includes(termo))
+              : !negar;
+            return achou;
+          }
           return false;
         });
       }
@@ -102,17 +167,20 @@ function criarCenario(): CenarioFake {
     const copia = (registro: Registro) => structuredClone(registro);
 
     const executar = async (): Promise<Registro | Registro[] | null> => {
-      if (erroTabela()) return null;
+      if (erroOperacao()) return null;
 
       if (est.mutacao?.tipo === "insert") {
-        const novo: Registro = {
+        // Batch: `.insert([a, b])` insere todas as linhas (1 insert só).
+        const payload = est.mutacao.payload;
+        const itens: Registro[] = Array.isArray(payload) ? payload : [payload];
+        const novos = itens.map((p) => ({
           id: `id-${++estado.seq}`,
           created_at: agora(),
           updated_at: agora(),
-          ...est.mutacao.payload,
-        };
-        (tabelas[tabela] ??= []).push(novo);
-        return copia(novo);
+          ...p,
+        }));
+        (tabelas[tabela] ??= []).push(...novos);
+        return Array.isArray(payload) ? novos.map(copia) : copia(novos[0]);
       }
 
       const linhas = filtrar();
@@ -178,6 +246,20 @@ function criarCenario(): CenarioFake {
         est.filtros.push({ tipo: "gte", campo, valor });
         return b;
       },
+      lte: (campo: string, valor: any) => {
+        est.filtros.push({ tipo: "lte", campo, valor });
+        return b;
+      },
+      /** PostgREST `.or("a.eq.1,b.is.null")` — alguma cláusula casa. */
+      or: (valor: string) => {
+        est.filtros.push({ tipo: "or", campo: "", valor });
+        return b;
+      },
+      /** 15/10 — match parcial case-insensitive (nome do check-duplicate). */
+      ilike: (campo: string, padrao: string) => {
+        est.filtros.push({ tipo: "ilike", campo, valor: padrao });
+        return b;
+      },
       order: (campo: string, opts?: { ascending?: boolean }) => {
         est.ordem = { campo, asc: opts?.ascending !== false };
         return b;
@@ -203,7 +285,7 @@ function criarCenario(): CenarioFake {
         return b;
       },
       single: async () => {
-        const erro = erroTabela();
+        const erro = erroOperacao();
         if (erro) return { data: null, error: erro };
         const linha = await executar();
         const registro = Array.isArray(linha) ? linha[0] : linha;
@@ -212,17 +294,19 @@ function criarCenario(): CenarioFake {
           : { data: null, error: { message: "0 rows", code: "PGRST116" } };
       },
       maybeSingle: async () => {
-        const erro = erroTabela();
+        const erro = erroOperacao();
         if (erro) return { data: null, error: erro };
         const linha = await executar();
         const registro = Array.isArray(linha) ? linha[0] ?? null : linha;
         return { data: registro, error: null };
       },
+      // `return res(...)` é essencial: a rota chama `.then(({data}) => mapa)`
+      // direto e precisa do VALOR de volta (o Supabase real devolve).
       then: (res: any, rej: any) =>
         executar()
           .then((saida) => {
-            const erro = erroTabela();
-            res(erro ? { data: null, error: erro } : { data: saida, error: null });
+            const erro = erroOperacao();
+            return res(erro ? { data: null, error: erro } : { data: saida, error: null });
           })
           .catch(rej),
     };
@@ -252,7 +336,9 @@ function criarCenario(): CenarioFake {
       download: async (path: string) => {
         const arquivo = estado.arquivos.get(path);
         return arquivo
-          ? { data: arquivo, error: null }
+          // Blob, igual ao Supabase real: `baixarArquivoFatura` chama
+          // `data.arrayBuffer()` — Uint8Array não tem esse método.
+          ? { data: new Blob([arquivo.slice()]), error: null }
           : { data: null, error: { message: "Object not found" } };
       },
       getPublicUrl: (path: string) => ({
@@ -266,6 +352,7 @@ function criarCenario(): CenarioFake {
     estado.usuario = null;
     estado.seq = 0;
     estado.tabelaQuebrada = null;
+    estado.erroSimulado = null;
     estado.bucketIndisponivel = false;
     estado.buckets = new Set<string>(["propostas"]);
     estado.arquivos = new Map();

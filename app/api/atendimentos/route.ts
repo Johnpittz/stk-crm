@@ -299,7 +299,7 @@ export async function PATCH(request: NextRequest) {
     .update(updateData)
     .eq("id", id)
     .select()
-    .single();
+    .maybeSingle();
 
   if (error || !atendimento) {
     console.error("[API PATCH atendimentos] Supabase error:", error);

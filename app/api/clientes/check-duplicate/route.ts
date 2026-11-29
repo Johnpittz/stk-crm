@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { field, value } = body;
 
-    if (!field || !value) {
+    if (!field || !value || typeof value !== "string") {
       return NextResponse.json(
         { error: "field e value são obrigatórios" },
         { status: 400 }

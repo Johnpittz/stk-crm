@@ -94,6 +94,20 @@ export function BuscarContatosWhatsApp({
     }
   }, [open]);
 
+  // 28/11 — ESC fecha o modal. Antes só o X do cabeçalho fechava (e era o
+  // único jeito): o backdrop não tinha onClick e nenhum handler de teclado
+  // existia. Medido na bateria: o overlay ficava aberto e interceptava o
+  // clique do próximo passo da tela ("Fechar painel de contato" e
+  // "Novo Contato" falhavam por causa disso).
+  useEffect(() => {
+    if (!open) return;
+    const aoTeclar = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", aoTeclar);
+    return () => document.removeEventListener("keydown", aoTeclar);
+  }, [open, onClose]);
+
   // Extract phone number from JID
   const extractPhone = (jid: string): string => {
     return jid.replace("@s.whatsapp.net", "").replace("@lid", "");
@@ -110,7 +124,13 @@ export function BuscarContatosWhatsApp({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+      onMouseDown={(e) => {
+        // clique no fundo (fora do painel) fecha; dentro do painel não
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="bg-[#0f1d32] border border-white/10 rounded-xl shadow-2xl w-full max-w-md max-h-[80vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">

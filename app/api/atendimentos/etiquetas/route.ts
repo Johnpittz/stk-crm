@@ -121,7 +121,12 @@ export async function POST(request: NextRequest) {
 
     const { atendimento_id, etiqueta } = body;
 
-    if (!atendimento_id || !etiqueta) {
+    // Trim ANTES da validação: `etiqueta: "   "` passava em `!etiqueta` e
+    // gravava um rótulo VAZIO no banco; não-string derrubava a rota com 500
+    // em `etiqueta.trim()`.
+    const etiquetaLimpa = typeof etiqueta === "string" ? etiqueta.trim() : "";
+
+    if (!atendimento_id || !etiquetaLimpa) {
       return NextResponse.json({ error: "atendimento_id e etiqueta obrigatórios", recebido: body }, { status: 400 });
     }
 
@@ -134,7 +139,7 @@ export async function POST(request: NextRequest) {
 
     const { data, error } = await serviceClient
       .from("atendimento_etiquetas")
-      .insert({ atendimento_id, etiqueta: etiqueta.trim() })
+      .insert({ atendimento_id, etiqueta: etiquetaLimpa })
       .select()
       .single();
 
