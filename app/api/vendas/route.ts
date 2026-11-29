@@ -1,17 +1,46 @@
 import { createClient } from "@/lib/supabase/server";
-import { createClient as createServiceClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 
+/**
+ * Módulo VENDAS — GET (lista + stats) e POST (lançar venda com itens).
+ *
+ * 24/11/2026 — o POST morria no banco: ele inseria colunas que a tabela
+ * `vendas` não tinha (`numero_pedido`, `valor_final`, `forma_pagamento`…) e
+ * usava nomes errados em `venda_itens` (`valor_unitario` em vez de
+ * `preco_unitario`). Toda tentativa de lançar venda falhava com "column does
+ * not exist" — por isso o módulo nunca saiu do papel. A migration 107 alinha
+ * o banco às colunas que a interface usa.
+ *
+ * Correções desta rodada:
+ *  - `valor_final` é recalculado NO SERVIDO (valor_total − desconto + frete);
+ *    não se confia no valor mandado pelo cliente;
+ *  - se o insert dos itens falhar, a venda criada é DESFEITA (compensação) —
+ *    antes ficava um pedido órfão sem itens e o retry duplicava o número;
+ *  - itens são validados antes de qualquer escrita.
+ */
+
+/** Garante um client awaitável (o createClient do projeto é async). */
+async function clienteAuth(token: string) {
+  const supabase = await createClient();
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser(token);
+  return { supabase, user: error ? null : user };
+}
+
+function lerToken(request: NextRequest) {
+  return (request.headers.get("authorization") || "").replace("Bearer ", "").trim();
+}
+
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get("authorization") || "";
-  const token = authHeader.replace("Bearer ", "").trim();
+  const token = lerToken(request);
   if (!token) {
     return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
   }
 
-  const supabase = createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-  if (authError || !user) {
+  const { supabase, user } = await clienteAuth(token);
+  if (!user) {
     return NextResponse.json({ error: "Token inválido" }, { status: 401 });
   }
 
@@ -20,13 +49,15 @@ export async function GET(request: NextRequest) {
   const status = searchParams.get("status") || "todos";
   const periodo = searchParams.get("periodo") || "mes";
 
-  // Verifica papel do usuário para controle de acesso
+  // Verifica papel do usuário para controle de acesso (Fase 4)
   const { data: meuPerfil } = await supabase
     .from("profiles")
     .select("cargo")
     .eq("id", user.id)
     .single();
-  const isGestor = ["diretor", "admin", "gerente_comercial"].includes(meuPerfil?.cargo || "");
+  const isGestor = ["diretor", "admin", "gerente_comercial"].includes(
+    meuPerfil?.cargo || ""
+  );
 
   // Filtro de período
   const hoje = new Date();
@@ -83,27 +114,27 @@ export async function GET(request: NextRequest) {
   if (!isGestor) {
     statsQuery = statsQuery.eq("vendedor_id", user.id);
   }
-  const { data: aggData, error: aggError } = await statsQuery.single();
+  const { data: aggData } = await statsQuery.single();
 
+  const soma = Number(aggData?.sum) || 0;
+  const total = Number(aggData?.count) || 0;
   const stats = {
-    total_vendas: count || 0,
-    total_faturado: aggData?.sum || 0,
-    ticket_medio: aggData?.count ? (aggData.sum / aggData.count) : 0,
+    total_vendas: count ?? total,
+    total_faturado: soma,
+    ticket_medio: total > 0 ? soma / total : 0,
   };
 
   return NextResponse.json({ vendas: vendas || [], stats, count });
 }
 
 export async function POST(request: NextRequest) {
-  const authHeader = request.headers.get("authorization") || "";
-  const token = authHeader.replace("Bearer ", "").trim();
+  const token = lerToken(request);
   if (!token) {
     return NextResponse.json({ error: "Não autenticado" }, { status: 401 });
   }
 
-  const supabase = createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-  if (authError || !user) {
+  const { supabase, user } = await clienteAuth(token);
+  if (!user) {
     return NextResponse.json({ error: "Token inválido" }, { status: 401 });
   }
 
@@ -115,18 +146,46 @@ export async function POST(request: NextRequest) {
     valor_total,
     valor_desconto = 0,
     valor_frete = 0,
-    valor_final,
     status = "confirmada",
     forma_pagamento,
     prazo_pagamento,
     itens,
   } = body;
 
-  if (!cliente_id || !data_venda || !valor_total || !valor_final) {
-    return NextResponse.json({ error: "Cliente, data e valores são obrigatórios" }, { status: 400 });
+  if (!cliente_id || !data_venda || valor_total == null) {
+    return NextResponse.json(
+      { error: "Cliente, data e valores são obrigatórios" },
+      { status: 400 }
+    );
   }
 
-  // Gera número do pedido
+  const total = Number(valor_total);
+  const desconto = Number(valor_desconto) || 0;
+  const frete = Number(valor_frete) || 0;
+  if (!Number.isFinite(total) || total <= 0) {
+    return NextResponse.json(
+      { error: "Valor total da venda deve ser maior que zero" },
+      { status: 400 }
+    );
+  }
+
+  // Itens: validados ANTES de qualquer escrita no banco
+  const listaItens: any[] = Array.isArray(itens) ? itens : [];
+  for (const item of listaItens) {
+    const qtd = Number(item?.quantidade);
+    const unitario = Number(item?.valor_unitario);
+    if (!item?.produto_id || !Number.isFinite(qtd) || qtd <= 0 || !Number.isFinite(unitario) || unitario < 0) {
+      return NextResponse.json(
+        { error: "Item inválido: produto, quantidade e valor unitário são obrigatórios" },
+        { status: 400 }
+      );
+    }
+  }
+
+  // valor_final recalculado no servidor — não confia no que o cliente mandou
+  const valorFinal = total - desconto + frete;
+
+  // Gera número do pedido (sequencial a partir do último existente)
   const { data: lastVenda } = await supabase
     .from("vendas")
     .select("numero_pedido")
@@ -136,8 +195,10 @@ export async function POST(request: NextRequest) {
 
   let numeroPedido = "V001";
   if (lastVenda?.numero_pedido) {
-    const num = parseInt(lastVenda.numero_pedido.replace("V", "")) + 1;
-    numeroPedido = `V${num.toString().padStart(3, "0")}`;
+    const num = parseInt(String(lastVenda.numero_pedido).replace(/\D/g, ""), 10);
+    if (Number.isFinite(num)) {
+      numeroPedido = `V${(num + 1).toString().padStart(3, "0")}`;
+    }
   }
 
   const { data: venda, error: vendaError } = await supabase
@@ -145,16 +206,16 @@ export async function POST(request: NextRequest) {
     .insert({
       cliente_id,
       vendedor_id: user.id,
-      canal_id,
+      canal_id: canal_id ?? null,
       numero_pedido: numeroPedido,
       data_venda,
-      valor_total,
-      valor_desconto,
-      valor_frete,
-      valor_final,
+      valor_total: total,
+      valor_desconto: desconto,
+      valor_frete: frete,
+      valor_final: valorFinal,
       status,
-      forma_pagamento,
-      prazo_pagamento,
+      forma_pagamento: forma_pagamento ?? null,
+      prazo_pagamento: prazo_pagamento ?? null,
     })
     .select()
     .single();
@@ -163,21 +224,32 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: vendaError.message }, { status: 500 });
   }
 
-  // Insere itens se houver
-  if (itens && itens.length > 0) {
-    const itensComVendaId = itens.map((item: any) => ({
+  // Insere itens se houver; se falhar, DESFAZ a venda para não deixar
+  // pedido órfão sem itens (o retry do usuário duplicaria o número)
+  if (listaItens.length > 0) {
+    const itensComVendaId = listaItens.map((item) => ({
       venda_id: venda.id,
       produto_id: item.produto_id,
-      quantidade: item.quantidade,
-      valor_unitario: item.valor_unitario,
-      valor_total: item.valor_total,
-      desconto_percentual: item.desconto_percentual || 0,
+      quantidade: Number(item.quantidade),
+      valor_unitario: Number(item.valor_unitario),
+      valor_total:
+        item.valor_total != null
+          ? Number(item.valor_total)
+          : Number(item.quantidade) * Number(item.valor_unitario),
+      desconto_percentual: Number(item.desconto_percentual) || 0,
     }));
 
-    const { error: itensError } = await supabase.from("venda_itens").insert(itensComVendaId);
+    const { error: itensError } = await supabase
+      .from("venda_itens")
+      .insert(itensComVendaId);
 
     if (itensError) {
-      return NextResponse.json({ error: itensError.message }, { status: 500 });
+      // compensação: remove a venda recém-criada
+      await supabase.from("vendas").delete().eq("id", venda.id);
+      return NextResponse.json(
+        { error: `Falha ao registrar os itens: ${itensError.message}` },
+        { status: 500 }
+      );
     }
   }
 

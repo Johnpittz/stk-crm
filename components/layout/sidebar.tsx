@@ -30,6 +30,7 @@ import {
   Bot,
   Inbox,
   History,
+  ShoppingCart,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { Button } from "@/components/ui/button";
@@ -72,6 +73,13 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
       label: "Funil de Vendas",
       icon: ClipboardList,
       description: "Followup",
+    },
+    {
+      // 24/11 — módulo de vendas: lançar pedido com itens e valores
+      href: "/vendas",
+      label: "Vendas",
+      icon: ShoppingCart,
+      description: "Lançar vendas e valores",
     },
     {
       href: "/dashboard",
@@ -199,6 +207,13 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
       label: "Funil de Vendas",
       icon: ClipboardList,
       description: "Followup",
+    },
+    {
+      // 24/11 — módulo de vendas: lançar pedido com itens e valores
+      href: "/vendas",
+      label: "Vendas",
+      icon: ShoppingCart,
+      description: "Lançar vendas e valores",
     },
     {
       href: "/dashboard",

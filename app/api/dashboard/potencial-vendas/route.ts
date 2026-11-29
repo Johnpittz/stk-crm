@@ -64,6 +64,48 @@ export async function GET(request: NextRequest) {
       .limit(LIMITE_VENDAS);
     if (erroVendas) throw erroVendas;
 
+    // 24/11 — vendas lançadas no módulo /vendas (tabela `vendas`) contam
+    // junto das do funil: os dois são venda confirmada do vendedor, e o
+    // relatório é "quanto cada um vendeu, de qual produto". O produto vem
+    // do item de MAIOR valor da venda (o caso comum é 1 item por pedido).
+    let queryModulo = supabase
+      .from("vendas")
+      .select("id, vendedor_id, valor_final, updated_at")
+      .gte("updated_at", desde);
+    if (!visaoAmpla) queryModulo = queryModulo.eq("vendedor_id", user.id);
+    const { data: vendasModulo, error: erroModulo } = await queryModulo.limit(
+      LIMITE_VENDAS,
+    );
+    if (erroModulo) throw erroModulo;
+
+    const idsModulo = (vendasModulo ?? []).map((v) => v.id);
+    const itensPorVenda = new Map<string, any[]>();
+    if (idsModulo.length > 0) {
+      const { data: itens, error: erroItens } = await supabase
+        .from("venda_itens")
+        .select("venda_id, produto_id, valor_total")
+        .in("venda_id", idsModulo);
+      if (erroItens) throw erroItens;
+      for (const it of itens ?? []) {
+        const lista = itensPorVenda.get(it.venda_id);
+        if (lista) lista.push(it);
+        else itensPorVenda.set(it.venda_id, [it]);
+      }
+    }
+
+    const entradasModulo: VendaConfirmada[] = (vendasModulo ?? []).map((v) => {
+      const itens = (itensPorVenda.get(v.id) ?? [])
+        .slice()
+        .sort(
+          (a, b) => (Number(b.valor_total) || 0) - (Number(a.valor_total) || 0),
+        );
+      return {
+        vendedor_id: v.vendedor_id,
+        produto_id: itens[0]?.produto_id ?? null,
+        valor_venda: v.valor_final,
+      };
+    });
+
     const { data: profiles, error: erroProfiles } = await supabase
       .from("profiles")
       .select("id, nome_completo, email")
@@ -84,7 +126,7 @@ export async function GET(request: NextRequest) {
     for (const p of produtos ?? []) mapaProdutos[p.id] = p.nome;
 
     const vendedores = montarPotencial(
-      (vendas ?? []) as VendaConfirmada[],
+      [...((vendas ?? []) as VendaConfirmada[]), ...entradasModulo],
       nomes,
       mapaProdutos,
     );

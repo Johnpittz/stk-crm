@@ -110,4 +110,48 @@ describe("GET /api/dashboard/potencial-vendas", () => {
     expect(corpo.periodo_dias).toBe(90);
     expect(corpo.vendedores.find((v: any) => v.vendedor_id === "v1").total_vendas).toBe(2);
   });
+
+  it("soma as vendas lançadas no módulo /vendas (tabela `vendas` + itens)", async () => {
+    // Venda do v1 criada pela tela "Nova Venda": 1 item de GD valendo 3000
+    cenario.tabelas.vendas = [
+      {
+        id: "vd-1",
+        cliente_id: "cli-1",
+        vendedor_id: "v1",
+        numero_pedido: "V001",
+        valor_final: 3000,
+        status: "confirmada",
+        data_venda: "2026-10-05",
+        updated_at: "2026-10-05T10:00:00Z",
+      },
+      // fora da janela de 30 dias (relógio fixo em 06/10) → não conta
+      {
+        id: "vd-2",
+        cliente_id: "cli-2",
+        vendedor_id: "v1",
+        numero_pedido: "V002",
+        valor_final: 900,
+        status: "confirmada",
+        data_venda: "2026-07-01",
+        updated_at: "2026-07-01T10:00:00Z",
+      },
+    ];
+    cenario.tabelas.venda_itens = [
+      { venda_id: "vd-1", produto_id: "p-gd", quantidade: 1, valor_total: 3000 },
+    ];
+
+    const res = await GET(req());
+    expect(res.status).toBe(200);
+    const corpo = await res.json();
+
+    const v1 = corpo.vendedores.find((v: any) => v.vendedor_id === "v1");
+    // 1 do funil (5000) + 1 do módulo (3000) = 2 vendas / 8000
+    expect(v1.total_vendas).toBe(2);
+    expect(v1.valor_total).toBe(8000);
+    // o mix do módulo entra com o nome do produto
+    const gd = v1.mix.find((m: any) => m.produto_id === "p-gd");
+    expect(gd.qtd).toBe(2);
+    expect(gd.valor_total).toBe(8000);
+    expect(corpo.total_geral.valor_total).toBe(8000);
+  });
 });

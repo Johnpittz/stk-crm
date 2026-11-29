@@ -74,6 +74,8 @@ function criarCenario(): CenarioFake {
     oportunidade_historico: [],
     fila_propostas_axs: [],
     propostas: [],
+    vendas: [],
+    venda_itens: [],
   };
 
   const estado: CenarioFake["estado"] = {
@@ -92,6 +94,8 @@ function criarCenario(): CenarioFake {
       filtros: [] as Array<{ tipo: string; campo: string; valor: any }>,
       ordem: null as null | { campo: string; asc: boolean },
       limite: null as number | null,
+      cols: null as string | null,
+      contar: false,
       mutacao: null as null | {
         tipo: string;
         payload: Registro;
@@ -114,16 +118,40 @@ function criarCenario(): CenarioFake {
       return sim.operacao === operacao ? sim.error : null;
     };
 
+    /**
+     * Resolve o valor de um campo, incluindo embed de FK (`clientes.nome`):
+     * acha a linha referenciada pela FK da própria linha e devolve a coluna.
+     * Heurística de FK: `clientes` → `cliente_id` (plural vira singular);
+     * `profiles` tem mapeamento explícito (é `vendedor_id` em vendas/tarefas).
+     */
+    const FKS_CONHECIDAS: Record<string, string[]> = {
+      profiles: ["vendedor_id", "profile_id", "user_id", "created_by"],
+      clientes: ["cliente_id"],
+    };
+    const resolverValor = (linha: Registro, campo: string): any => {
+      if (!campo.includes(".")) return linha[campo];
+      const [tab, col] = campo.split(".");
+      const candidatas =
+        FKS_CONHECIDAS[tab] ?? [`${tab.replace(/s$/, "")}_id`, `${tab}_id`];
+      const fk = candidatas.find((c) => linha[c] != null);
+      if (!fk) return undefined;
+      const ref = (tabelas[tab] ?? []).find((r) => r.id === linha[fk]);
+      return ref ? ref[col] : undefined;
+    };
+
     const filtrar = (): Registro[] => {
       let linhas = [...(tabelas[tabela] ?? [])];
       for (const f of est.filtros) {
         linhas = linhas.filter((l) => {
-          if (f.tipo === "eq") return l[f.campo] === f.valor;
-          if (f.tipo === "in") return (f.valor as any[]).includes(l[f.campo]);
+          const valorLinha = f.campo.includes(".")
+            ? resolverValor(l, f.campo)
+            : l[f.campo];
+          if (f.tipo === "eq") return valorLinha === f.valor;
+          if (f.tipo === "in") return (f.valor as any[]).includes(valorLinha);
           if (f.tipo === "gte")
-            return l[f.campo] != null && l[f.campo] >= f.valor;
+            return valorLinha != null && valorLinha >= f.valor;
           if (f.tipo === "lte")
-            return l[f.campo] != null && l[f.campo] <= f.valor;
+            return valorLinha != null && valorLinha <= f.valor;
           /** PostgREST `or=(a,b)`: alguma cláusula `campo.op.valor` casa? */
           if (f.tipo === "or")
             return String(f.valor).split(",").some((clausula: string) => {
@@ -146,7 +174,7 @@ function criarCenario(): CenarioFake {
               return false;
             });
           if (f.tipo === "ilike") {
-            const v = l[f.campo];
+            const v = valorLinha;
             if (typeof v !== "string") return false;
             const { negar, termo } = parseIlike(String(f.valor ?? ""));
             const achou = termo.length
@@ -184,6 +212,29 @@ function criarCenario(): CenarioFake {
       }
 
       const linhas = filtrar();
+
+      // Agregados (`valor_final.sum(), count()`): devolve UMA linha sintética,
+      // como o PostgREST faz — sem isto a rota de stats leria linhas crus.
+      if (
+        !est.mutacao &&
+        typeof est.cols === "string" &&
+        /[.(]\s*(sum|count|avg|min|max)\s*\(/i.test(est.cols)
+      ) {
+        const agregado: Registro = {};
+        const soma = est.cols.match(/(\w+)\.sum\s*\(\s*\)/i);
+        if (soma) {
+          const col = soma[1];
+          agregado.sum = linhas.reduce(
+            (acc, l) => acc + (Number(l[col]) || 0),
+            0
+          );
+        }
+        if (/\bcount\s*\(\s*\)/i.test(est.cols)) agregado.count = linhas.length;
+        return [agregado];
+      }
+
+      // count=exact é o total ANTES do limit (o Supabase devolve assim).
+      est.ultimoCount = linhas.length;
 
       // PEDIDO 3 (11/10): DELETE com filtros (id + created_by)
       if (est.mutacao?.tipo === "delete") {
@@ -233,7 +284,11 @@ function criarCenario(): CenarioFake {
     };
 
     const b: any = {
-      select: () => b,
+      select: (cols?: string, opts?: { count?: string }) => {
+        if (typeof cols === "string") est.cols = cols;
+        if (opts?.count === "exact") est.contar = true;
+        return b;
+      },
       eq: (campo: string, valor: any) => {
         est.filtros.push({ tipo: "eq", campo, valor });
         return b;
@@ -306,7 +361,17 @@ function criarCenario(): CenarioFake {
         executar()
           .then((saida) => {
             const erro = erroOperacao();
-            return res(erro ? { data: null, error: erro } : { data: saida, error: null });
+            return res(
+              erro
+                ? { data: null, error: erro, count: null }
+                : {
+                    data: saida,
+                    error: null,
+                    // count=exact: total de linhas que casam o filtro,
+                    // antes do limit (mesmo comportamento do Supabase).
+                    count: est.contar && !erro ? est.ultimoCount ?? null : null,
+                  }
+            );
           })
           .catch(rej),
     };

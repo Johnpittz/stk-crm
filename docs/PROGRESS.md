@@ -83,3 +83,85 @@ STK_BASE_URL=https://stk-crm-amber-delta.vercel.app \
   python3 tests/usabilidade/teste_usabilidade_clientes.py
 ```
 Pré-condição: cookie em `/root/.hermes/cache/scratch/sessao-stk.json`.
+
+
+## 2026-11-28 — Deploy do lote ATENDIMENTO + CLIENTES (pediu: "Pode fazer o deploy")
+
+- Stage **explícito por caminho** (66 arquivos, `git add --pathspec-from-file`),
+  nunca `git add -A` — repo público.
+- Gates antes do push: `npm run build` **exit 0** · `tsc --noEmit` 0 erros ·
+  `npm test` 139 arquivos / 1423 testes. Obs: o **primeiro build morreu com
+  SIGKILL (OOM)** durante o type-check — repetiu e passou; a máquina está com
+  outras sessões usando ~6 GB.
+- Commit `d2acde84caa43bb3d98d822673e199d9d7529a94` (`git commit -F <arquivo>`,
+  mensagem multi-linha em arquivo — nunca `git commit -m "com \n literal"`).
+- `git push origin master` → `3290764..d2acde8`.
+- Status do commit: **`Vercel – stk-crm-amber` = success** (produção).
+  `Vercel – stk-crm-edit` = failure, **mas falha em TODOS os commits desde
+  `056f33f3`** → pré-existente, não veio deste push.
+- Prova de runtime (não existe endpoint de SHA no app): POST na produção
+  devolveu **201 → 409** para o mesmo CNPJ — código novo no ar.
+- Prova de fronteira (logado, cliques reais): `teste_usabilidade_atendimento`
+  **14/14** e `teste_usabilidade_clientes` **14/14** contra
+  `https://stk-crm-amber-delta.vercel.app` após o deploy; clientes de teste
+  removidos no fim.
+- `stk-crm-edit` (staging) continua quebrado há vários commits — fora do escopo,
+  abrir tarefa se quiser investigar.
+
+
+## 2026-11-29 — Módulo VENDAS: tirar do esboço e ligar aos relatórios (pediu: "vamos começar")
+
+**Diagnóstico (o porquê de "não comportar valores"):**
+- A página `/vendas`, a rota `GET/POST /api/vendas` e o modal "Nova Venda"
+  já existiam, mas a página **não tinha item no menu** (órfã) e o POST
+  **morria no banco**: ele inseria colunas que `vendas` não tinha
+  (`numero_pedido`, `valor_final`, `valor_desconto`, `valor_frete`,
+  `forma_pagamento`, `prazo_pagamento`, `canal_id`) e usava nomes errados em
+  `venda_itens` (`valor_unitario`/`valor_total`/`desconto_percentual` em vez
+  de `preco_unitario`/`subtotal`). Toda tentativa falhava com "column does
+  not exist". Tabelas `vendas` e `venda_itens` existiam com **0 linhas**.
+- **Dois silos que não conversavam:** o Dashboard/Potencial/Funil leem
+  `oportunidades.valor_venda`; o módulo `/vendas` gravava em `vendas`. Quem
+  lançava num lugar não aparecia no outro.
+
+**O que mudou:**
+- `supabase/migrations/107_vendas_completas.sql` (**PENDENTE — João aplica no
+  SQL Editor**): adiciona em `vendas` as 7 colunas que a rota usa + índices
+  (`numero_pedido` único, `data_venda`, `vendedor_id`, `status`); renomeia em
+  `venda_itens` `preco_unitario`→`valor_unitario` e `subtotal`→`valor_total`
+  (tabela vazia = sem risco) + `desconto_percentual`; RLS liberado para
+  `authenticated` (o controle fino vendedor-só-o-dele fica no servidor).
+- `app/api/vendas/route.ts`: `await createClient()` (antes era Promise sem
+  await); `valor_final` **recalculado no servidor** (total − desconto + frete);
+  itens validados antes de qualquer escrita; **se o insert dos itens falhar,
+  a venda criada é desfeita** (antes ficava pedido órfão e o retry duplicava
+  o número); remove import morto de `@supabase/supabase-js`.
+- `components/layout/sidebar.tsx`: item **"Vendas"** (🛒 ShoppingCart) nos
+  perfis `crm` e `admin`, entre "Funil de Vendas" e "Dashboard".
+- `app/api/dashboard/potencial-vendas/route.ts`: soma as vendas do módulo
+  (`vendas` + `venda_itens`) às do funil — produto = item de **maior valor**
+  da venda (caso comum é 1 item/pedido; vendas multi-item contam só o
+  principal no mix). Janela `updated_at`, mesmo filtro de perfil.
+- `app/(dashboard)/dashboard/page.tsx`: busca `/api/vendas?periodo=mes` junto
+  do funil e soma nos 3 cards de topo (**Total Vendido, Ticket Médio, Total de
+  Vendas**). Só esses cards mudam — taxa de conversão e pipeline continuam
+  sendo do funil.
+- `lib/testes/supabase-fake.ts` (estendido): `select(cols, {count:"exact"})`
+  devolvendo `count` antes do `limit`; agregados `col.sum()/count()`; filtro
+  em **embed de FK** (`clientes.nome` → resolve pela FK da linha); tabelas
+  `vendas`/`venda_itens` no cenário.
+
+**O que ficou:**
+- Gates verdes antes do push: `tsc --noEmit` 0 erros · `npm test`
+  **140 arquivos / 1433 testes** · `npm run build` exit 0 (`/vendas` no roteirizador).
+- Testes novos: `app/api/vendas/route.test.ts` (**9**) — 401/400, escopo
+  vendedor×gestor, busca por cliente (embed), stats agregados, número do
+  pedido sequencial, recálculo do `valor_final`, compensação de itens,
+  venda sem itens; +1 no potencial (soma do módulo).
+- **Não** criei oportunidade automática ao lançar venda (evita poluir o
+  funil); os dois silos somam nos relatórios em vez de sincronizar. Se o
+  João quiser vinculação venda↔oportunidade, é tarefa nova.
+
+**Próximo passo:** João aplica a **migration 107** no SQL Editor → eu faço o
+push (deploy) → teste de **usabilidade com cliques reais** em produção
+(lançar uma venda de teste e ver os3 cards + Potencial subirem) → guia .docx.

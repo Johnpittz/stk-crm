@@ -133,6 +133,11 @@ export default function DashboardPage() {
   const [dias, setDias] = useState(30);
   // ITEM 7 — status/classificação/origem dos clientes
   const [metricasClientes, setMetricasClientes] = useState<MetricasClientes | null>(null);
+  // 24/11 — vendas lançadas no módulo /vendas somam nos cards de valor
+  const [vendasModulo, setVendasModulo] = useState<{
+    total_vendas: number;
+    total_faturado: number;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const supabase = createClient();
 
@@ -208,6 +213,19 @@ export default function DashboardPage() {
       });
       const data = await res.json();
       if (res.ok) setTarefas(data.tarefas || []);
+
+      // 24/11 — vendas do módulo /vendas (mês corrente) somam nos cards
+      // "Total Vendido" e "Ticket Médio"; o resto do dashboard continua
+      // sendo o funil (pipeline), sem mudança.
+      try {
+        const resVendas = await fetch("/api/vendas?periodo=mes", {
+          headers: { Authorization: "Bearer " + session.access_token },
+        });
+        const dadosVendas = await resVendas.json();
+        if (resVendas.ok) setVendasModulo(dadosVendas.stats || null);
+      } catch {
+        // silencioso: sem vendas do módulo o dashboard mostra só o funil
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -253,6 +271,14 @@ export default function DashboardPage() {
     .filter((t) => t.coluna_kanban === "comissao_paga")
     .reduce((s, t) => s + (t.valor_venda || 0), 0);
   const ticketMedio = totalVendas > 0 ? valorTotal / totalVendas : 0;
+  // 24/11 — funil + módulo /vendas: é o "Total Vendido" que a gestão lê.
+  // Só estes3 cards mudam; taxa de conversão e pipeline continuam do funil.
+  const qtdModulo = vendasModulo?.total_vendas || 0;
+  const valorModulo = vendasModulo?.total_faturado || 0;
+  const totalVendidoGeral = valorTotal + valorModulo;
+  const totalVendasGeral = totalVendas + qtdModulo;
+  const ticketMedioGeral =
+    totalVendasGeral > 0 ? totalVendidoGeral / totalVendasGeral : 0;
   const totalOportunidades = tarefasFiltradas.length;
   const taxaConversao =
     totalOportunidades > 0
@@ -354,7 +380,7 @@ export default function DashboardPage() {
                 <p className="text-[11px] text-slate-400 font-medium uppercase tracking-wider">
                   Total Vendido
                 </p>
-                <p className="text-lg font-bold text-white">{formatarMoeda(valorTotal)}</p>
+                <p className="text-lg font-bold text-white">{formatarMoeda(totalVendidoGeral)}</p>
               </div>
             </div>
           </CardContent>
@@ -371,7 +397,7 @@ export default function DashboardPage() {
                 <p className="text-[11px] text-slate-400 font-medium uppercase tracking-wider">
                   Ticket Médio
                 </p>
-                <p className="text-lg font-bold text-white">{formatarMoeda(ticketMedio)}</p>
+                <p className="text-lg font-bold text-white">{formatarMoeda(ticketMedioGeral)}</p>
               </div>
             </div>
           </CardContent>
@@ -388,7 +414,7 @@ export default function DashboardPage() {
                 <p className="text-[11px] text-slate-400 font-medium uppercase tracking-wider">
                   Total de Vendas
                 </p>
-                <p className="text-lg font-bold text-white">{totalVendas}</p>
+                <p className="text-lg font-bold text-white">{totalVendasGeral}</p>
               </div>
             </div>
           </CardContent>
