@@ -164,4 +164,37 @@ Pré-condição: cookie em `/root/.hermes/cache/scratch/sessao-stk.json`.
 
 **Próximo passo:** João aplica a **migration 107** no SQL Editor → eu faço o
 push (deploy) → teste de **usabilidade com cliques reais** em produção
-(lançar uma venda de teste e ver os3 cards + Potencial subirem) → guia .docx.
+(lançar uma venda de teste e ver os 3 cards + Potencial subirem) → guia .docx.
+
+### Continuação (mesmo dia) — migration aplicada e usabilidade 12/12
+
+- **Migration 107 aplicada pelo João** (1º tentativa deu `42601`: o Postgres
+  NÃO aceita `IF EXISTS` em `RENAME COLUMN`; trocado por bloco `DO $$` com
+  checagem em `information_schema`). Confirmado por query: `vendas` ganhou
+  `valor_final/numero_pedido/valor_desconto/...` e `venda_itens` ganhou
+  `valor_unitario/valor_total/desconto_percentual` (HTTP 200 nas 3).
+- **Bug novo achado pelo teste de usabilidade:** o modal "Nova Venda" buscava
+  `produtos.preco_venda` e a coluna real é **`preco`** → 400 do Supabase →
+  **select de produto vazio** (impossível escolher). Corrigido. E como os
+  4 produtos estão com `preco = 0` e não havia campo de preço, **não dava
+  para lançar venda nenhuma** → adicionado **campo de valor unitário
+  editável** (o preço de tabela entra como ponto de partida; total recalcula
+  ao vivo). Commit `80965fe`.
+- **Fora do escopo, reportado ao João:** `app/api/promocoes` e a tela
+  `/produtos` também usam `preco_venda`/`codigo_erp`, que **não existem** em
+  `produtos` → 400. São bugs pré-existentes (abrir tarefa).
+- **Bateria `tests/usabilidade/teste_usabilidade_vendas.py` = 12/12 em
+  produção** (commit `6348809`), com limpeza: cria uma venda de R$ 3.000 e
+  apaga no fim — banco verificado com **0 linhas** depois. Roda com
+  `STK_BASE_URL=https://stk-crm-amber-delta.vercel.app python3 ...` e o cookie
+  em `/root/.hermes/cache/scratch/sessao-stk.json`.
+- **Pegadinhas do Playwright/Radix** (ficam no próprio teste): o portal do
+  SelectContent fica por cima e o clique na opção não registra →
+  `dispatch_event` + fallback de teclado; dropdown residual fecha clicando
+  num campo do modal (Escape fecha o MODAL); `get_by_role` ignora botões
+  dentro de `aria-hidden`; `inner_text()` respeita `text-transform` (os cards
+  saem "TOTAL VENDIDO"/"TICKET MÉDIO"); o link do menu carrega a descrição
+  junto e "Vendas" casa com "Funil de Vendas" → selecionar por `href`.
+- Build local continuou dando **SIGKILL/OOM** (RAM ~1.3 GB livre); `tsc` e
+  `npm test` (1433) verdes, build validado pela Vercel no push
+  (`Vercel – stk-crm-amber = success`).
