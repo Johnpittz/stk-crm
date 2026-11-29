@@ -31,7 +31,8 @@ interface Cliente {
 interface Produto {
   id: string;
   nome: string;
-  preco_venda: number;
+  /** Coluna REAL da tabela `produtos` — `preco_venda` não existe (dava 400). */
+  preco: number;
 }
 
 interface ItemVenda {
@@ -85,7 +86,7 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
       // Busca produtos
       const { data: produtosData } = await supabase
         .from("produtos")
-        .select("id, nome, preco_venda")
+        .select("id, nome, preco")
         .order("nome");
 
       setClientes(clientesData || []);
@@ -109,7 +110,8 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
     if (field === "produto_id") {
       const produto = produtos.find((p) => p.id === value);
       if (produto) {
-        novosItens[index].valor_unitario = produto.preco_venda;
+        // preço de tabela como ponto de partida; o vendedor pode digitar outro
+        novosItens[index].valor_unitario = produto.preco || 0;
       }
     }
 
@@ -319,7 +321,7 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
                         <SelectContent>
                           {produtos.map((p) => (
                             <SelectItem key={p.id} value={p.id}>
-                              {p.nome} — {formatCurrency(p.preco_venda)}
+                              {p.nome} — {formatCurrency(p.preco)}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -332,9 +334,29 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
                         value={item.quantidade}
                         onChange={(e) => handleItemChange(index, "quantidade", parseInt(e.target.value) || 1)}
                         placeholder="Qtd"
+                        aria-label="Quantidade"
                       />
                     </div>
-                    <div className="w-32 text-right text-sm font-medium">
+                    <div className="w-32">
+                      {/* preço editável: os produtos estão com preço 0 na tabela
+                          e o vendedor negocia o valor na hora do pedido */}
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={item.valor_unitario}
+                        onChange={(e) =>
+                          handleItemChange(
+                            index,
+                            "valor_unitario",
+                            parseFloat(e.target.value) || 0,
+                          )
+                        }
+                        placeholder="Valor unit."
+                        aria-label="Valor unitário"
+                      />
+                    </div>
+                    <div className="w-28 text-right text-sm font-medium">
                       {formatCurrency(item.valor_total)}
                     </div>
                     {itens.length > 1 && (
