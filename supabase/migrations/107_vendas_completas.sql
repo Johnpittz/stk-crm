@@ -28,8 +28,25 @@ CREATE INDEX IF NOT EXISTS idx_vendas_vendedor ON vendas (vendedor_id);
 CREATE INDEX IF NOT EXISTS idx_vendas_status ON vendas (status);
 
 -- ─── venda_itens: alinhar aos nomes que a rota e o modal usam ───
-ALTER TABLE venda_itens RENAME COLUMN IF EXISTS preco_unitario TO valor_unitario;
-ALTER TABLE venda_itens RENAME COLUMN IF EXISTS subtotal TO valor_total;
+-- Obs: `RENAME COLUMN` no Postgres NÃO aceita IF EXISTS (deu erro 42601 ao
+-- rodar no SQL Editor); por isso o rename vai dentro de DO $$ com checagem.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'venda_itens' AND column_name = 'preco_unitario'
+  ) THEN
+    ALTER TABLE venda_itens RENAME COLUMN preco_unitario TO valor_unitario;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'venda_itens' AND column_name = 'subtotal'
+  ) THEN
+    ALTER TABLE venda_itens RENAME COLUMN subtotal TO valor_total;
+  END IF;
+END $$;
+
 ALTER TABLE venda_itens ADD COLUMN IF NOT EXISTS desconto_percentual numeric NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_venda_itens_venda ON venda_itens (venda_id);
