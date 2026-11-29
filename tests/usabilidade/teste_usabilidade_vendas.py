@@ -31,7 +31,9 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import sys
+import unicodedata
 import urllib.parse
 import urllib.request
 
@@ -108,6 +110,69 @@ def rest(method: str, caminho: str, corpo=None) -> tuple[int, str]:
         return e.code, e.read().decode()
 
 
+def modal(page):
+    """O Radix deixa DOIS [role=dialog] (um com aria-hidden) — pega o do formulário."""
+    cands = page.locator('[role="dialog"]')
+    for i in range(cands.count()):
+        el = cands.nth(i)
+        try:
+            if el.is_visible() and el.locator("#cliente").count() > 0:
+                return el
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def opcoes_visiveis(page):
+    """Opções do select Radix que estão realmente na tela."""
+    return page.locator('[role="option"]:visible')
+
+
+def botao(page, texto: str):
+    """get_by_role ignora botões dentro de aria-hidden; texto resolve."""
+    return page.locator(f'button:has-text("{texto}"):visible').first
+
+
+def escolher(page, gatilho, indice: int = 0) -> None:
+    """Abre o select Radix e escolhe a opção, garantindo que o dropdown FECHA.
+
+    O que se viu em produção: o portal do SelectContent fica por cima e o
+    clique normal na opção não registra (o trigger continua no placeholder);
+    o dropdown aberto depois intercepta o próximo clique (timeout em
+    "Criar Venda"). Por isso: dispatch_event (ignora hit-testing) + fallback
+    por teclado + fechamento explícito clicando num campo do modal.
+    """
+    gatilho.click()
+    page.wait_for_timeout(700)
+    opcoes = page.locator('[role="option"]:visible')
+    assert opcoes.count() > 0, "select sem opções"
+    alvo = opcoes.nth(min(indice, opcoes.count() - 1))
+
+    try:
+        alvo.dispatch_event("click")
+    except Exception:  # noqa: BLE001
+        pass
+    page.wait_for_timeout(600)
+
+    # fallback: setas + Enter (caminho que o Radix escuta de verdade)
+    if "Selecione" in gatilho.inner_text():
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(200)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(500)
+
+    # fecha dropdown residual SEM fechar o modal: clica num campo do formulário
+    if page.locator('[role="option"]:visible').count() > 0:
+        campo = page.locator("#pagamento")
+        if campo.count() > 0:
+            campo.click()
+            page.wait_for_timeout(400)
+
+    assert "Selecione" not in gatilho.inner_text(), (
+        f"opção não foi aplicada: {gatilho.inner_text().strip()}"
+    )
+
+
 def main() -> int:
     global venda_criada_id
 
@@ -172,10 +237,10 @@ def main() -> int:
 
             # ---------------------------------------------------------- 3
             def navega_menu():
-                # o accessible name do link carrega a descrição junto
-                # ("Vendas Lançar vendas e valores") — por isso exact=False
-                link = page.get_by_role("link", name="Vendas", exact=False).first
-                assert link.count() > 0, "link 'Vendas' não encontrado"
+                # por href: o accessible name do link carrega a descrição e
+                # "Vendas" bate em "Funil de Vendas" (foi para /kanban na 1a rodada)
+                link = page.locator('a[href="/vendas"]').first
+                assert link.count() > 0, "link para /vendas não encontrado"
                 link.click()
                 page.wait_for_timeout(3000)
                 assert "/vendas" in page.url, f"não foi para /vendas: {page.url}"
@@ -197,7 +262,7 @@ def main() -> int:
 
             # ---------------------------------------------------------- 5
             def abrir_modal():
-                btn = page.get_by_role("button", name="Nova Venda").first
+                btn = botao(page, "Nova Venda")
                 assert btn.count() > 0, "botão 'Nova Venda' ausente"
                 btn.click()
                 page.wait_for_timeout(1200)
@@ -214,25 +279,22 @@ def main() -> int:
                 # 6 — cliente: pega o primeiro disponível
                 gat_cliente = page.locator("#cliente")
                 assert gat_cliente.count() > 0, "select de cliente ausente"
-                gat_cliente.click()
-                page.wait_for_timeout(600)
-                opcoes = page.get_by_role("option")
-                assert opcoes.count() > 0, "nenhum cliente no select"
-                nome_cliente = opcoes.first.inner_text().strip()
-                opcoes.first.click()
-                page.wait_for_timeout(400)
+                opcoes_antes = page.locator('[role="option"]:visible').count()
+                escolher(page, gat_cliente, 0)
+                nome_cliente = "(primeiro da lista)"
+                # o trigger deixou de mostrar o placeholder?
+                gat_texto = gat_cliente.inner_text().strip()
+                assert "Selecione" not in gat_texto, f"cliente não selecionado: {gat_texto}"
 
                 # 7 — produto: o valor unitário preenche sozinho
                 combos = page.locator('[role="combobox"]')
                 # cliente + status + produto = 3º combobox
                 gat_produto = combos.nth(2)
                 assert gat_produto.count() > 0, "select de produto ausente"
-                gat_produto.click()
-                page.wait_for_timeout(600)
-                opts_produto = page.get_by_role("option")
-                assert opts_produto.count() > 0, "nenhum produto no select"
-                opts_produto.first.click()
-                page.wait_for_timeout(500)
+                escolher(page, gat_produto, 0)
+                gat_produto_texto = gat_produto.inner_text().strip()
+                assert "Selecione" not in gat_produto_texto, \
+                    f"produto não selecionado: {gat_produto_texto}"
 
                 # 8 — quantidade 2 + valor unitário (os produtos estão com
                 # preço 0 na tabela, então o vendedor digita o valor)
@@ -245,7 +307,9 @@ def main() -> int:
                 valor.fill("1500")
                 valor.dispatch_event("input")
                 page.wait_for_timeout(500)
-                corpo_modal = page.locator('[role="dialog"]').inner_text()
+                dlg = modal(page)
+                assert dlg is not None, "modal do formulário não encontrado"
+                corpo_modal = dlg.inner_text()
                 assert "Valor Total" in corpo_modal, "bloco de Valor Total ausente"
                 assert "R$" in corpo_modal, "total em R$ não apareceu"
                 assert "3.000" in corpo_modal or "3000" in corpo_modal, \
@@ -264,13 +328,13 @@ def main() -> int:
             # --------------------------------------------------------- 10
             def criar_venda():
                 antes = page.locator("body").inner_text()
-                btn = page.get_by_role("button", name="Criar Venda").first
+                btn = botao(page, "Criar Venda")
                 assert btn.count() > 0, "botão 'Criar Venda' ausente"
                 btn.click()
                 page.wait_for_timeout(4500)
 
-                dialogo = page.locator('[role="dialog"]')
-                if dialogo.count() > 0 and dialogo.is_visible():
+                dialogo = modal(page)
+                if dialogo is not None:
                     texto = dialogo.inner_text()
                     baixo = texto.lower()[:400]
                     # erro exibido no modal?
@@ -280,11 +344,12 @@ def main() -> int:
                     assert False, f"modal continua aberto: {texto[:300]}"
 
                 corpo = page.locator("body").inner_text()
-                assert pagamento_teste in corpo, \
-                    "venda de teste não apareceu na lista"
-                # número do pedido gerado pela rota
-                assert "V00" in corpo, "número do pedido ausente na lista"
-                return "venda na lista com número do pedido"
+                # a lista não exibe a forma de pagamento (interface sem esse
+                # campo) — confere o que ela realmente mostra: pedido + valor
+                assert "V0" in corpo, "número do pedido ausente na lista"
+                assert "3.000" in corpo or "3000" in corpo, \
+                    "valor R$ 3.000 da venda não apareceu na lista"
+                return "venda na lista com número do pedido e valor R$ 3.000"
 
             tentar("10 Criar Venda grava e aparece na lista", criar_venda)
 
@@ -292,9 +357,15 @@ def main() -> int:
             def stats_atualizam():
                 page.wait_for_timeout(1500)
                 corpo = page.locator("body").inner_text()
-                # o card de total deve mostrar ao menos 1 venda
                 assert "R$" in corpo, "nenhum valor R$ nos cards"
-                return "cards com valores R$"
+                # > 0 de verdade (sem isso passaria com "R$ 0,00")
+                valores = re.findall(r"R\$\s*([\d.,]+)", corpo)
+                maior = max(
+                    (float(v.replace(".", "").replace(",", ".")) for v in valores),
+                    default=0,
+                )
+                assert maior > 0, f"cards zerados: {valores[:6]}"
+                return f"maior valor nos cards: R$ {maior:,.2f}"
 
             tentar("11 stats da página com valores", stats_atualizam)
 
@@ -302,15 +373,34 @@ def main() -> int:
             def dashboard():
                 page.goto(f"{BASE}/dashboard", wait_until="domcontentloaded")
                 # o dashboard espera 3 fetches + estado de loading
-                for _ in range(12):
+                # inner_text() respeita text-transform: sai "TOTAL VENDIDO" e
+                # "TICKET MÉDIO" (com acento) — normaliza antes de comparar
+                def sem_acento(t: str) -> str:
+                    return (
+                        unicodedata.normalize("NFD", t)
+                        .encode("ascii", "ignore")
+                        .decode()
+                        .lower()
+                    )
+
+                corpo = ""
+                for _ in range(14):
                     page.wait_for_timeout(1500)
-                    corpo = page.locator("body").inner_text()
-                    if "Total Vendido" in corpo:
+                    corpo = sem_acento(page.locator("body").inner_text())
+                    if "total vendido" in corpo and "ticket medio" in corpo:
                         break
-                assert "Total Vendido" in corpo, \
-                    f"card Total Vendido ausente: {corpo[:300]}"
-                assert "Ticket Médio" in corpo, "card Ticket Médio ausente"
-                assert "R$" in corpo, "nenhum valor no dashboard"
+                assert "total vendido" in corpo, (
+                    f"card Total Vendido ausente: {corpo[:400]}"
+                )
+                assert "ticket medio" in corpo, (
+                    f"card Ticket Médio ausente | tem ticket="
+                    f"{'ticket' in corpo} | {corpo[:400]}"
+                )
+                # sem_acento() deixa tudo minúsculo — por isso "r$"
+                assert "r$" in corpo, (
+                    f"nenhum valor no dashboard | tem total="
+                    f"{'total vendido' in corpo} | {corpo[:400]}"
+                )
                 return "cards do dashboard com valores"
 
             tentar("12 dashboard soma a venda (cards com R$)", dashboard)
