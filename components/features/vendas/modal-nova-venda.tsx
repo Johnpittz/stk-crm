@@ -130,7 +130,12 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
     setItens(itens.filter((_, i) => i !== index));
   };
 
-  const valorTotal = itens.reduce((acc, item) => acc + item.valor_total, 0);
+  // itens que vão para o pedido (com produto e quantidade válidos) —
+  // usado na validação do envio E no rodapé do total.
+  // O total TEM de somar só estes: linhas incompletas não vão ao POST, e
+  // contá-las aqui faria o valor exibido divergir do valor gravado.
+  const itensValidos = itens.filter((i) => i.produto_id && i.quantidade > 0);
+  const valorTotal = itensValidos.reduce((acc, item) => acc + item.valor_total, 0);
   const valorFinal = valorTotal; // Simplificado (sem desconto/frete por enquanto)
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -144,8 +149,8 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
       return;
     }
 
-    const itensValidos = itens.filter((i) => i.produto_id && i.quantidade > 0);
-    if (itensValidos.length === 0) {
+    const itensValidosEnvio = itens.filter((i) => i.produto_id && i.quantidade > 0);
+    if (itensValidosEnvio.length === 0) {
       setError("Adicione pelo menos um produto");
       setLoading(false);
       return;
@@ -231,7 +236,16 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
             <Loader2 className="h-6 w-6 animate-spin text-slate-400" />
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-5">
+            {/* ─── Seção: dados da venda ─── */}
+            <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Dados da venda
+              </span>
+              <div className="h-px flex-1 bg-border" />
+            </div>
+
             {/* Cliente e Data */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
@@ -296,14 +310,18 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
                 />
               </div>
             </div>
+            </div> {/* fim dados da venda */}
 
-            {/* Itens */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>Produtos *</Label>
+            {/* ─── Seção: produtos ─── */}
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Produtos *
+                </span>
+                <div className="h-px flex-1 bg-border" />
                 <Button type="button" variant="outline" size="sm" onClick={addItem}>
                   <Plus className="h-3 w-3 mr-1" />
-                  Adicionar
+                  Adicionar item
                 </Button>
               </div>
 
@@ -340,27 +358,39 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
                     <div className="w-32">
                       {/* preço editável: os produtos estão com preço 0 na tabela
                           e o vendedor negocia o valor na hora do pedido */}
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.valor_unitario}
-                        onChange={(e) =>
-                          handleItemChange(
-                            index,
-                            "valor_unitario",
-                            parseFloat(e.target.value) || 0,
-                          )
-                        }
-                        placeholder="Valor unit."
-                        aria-label="Valor unitário"
-                      />
+                      <div className="relative">
+                        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                          R$
+                        </span>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.valor_unitario}
+                          onChange={(e) =>
+                            handleItemChange(
+                              index,
+                              "valor_unitario",
+                              parseFloat(e.target.value) || 0,
+                            )
+                          }
+                          placeholder="0,00"
+                          aria-label="Valor unitário"
+                          className="pl-8"
+                        />
+                      </div>
                     </div>
                     <div className="w-28 text-right text-sm font-medium">
                       {formatCurrency(item.valor_total)}
                     </div>
                     {itens.length > 1 && (
-                      <Button type="button" variant="ghost" size="icon" onClick={() => removeItem(index)}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => removeItem(index)}
+                        aria-label={`Remover item ${index + 1}`}
+                      >
                         <Trash2 className="h-4 w-4 text-red-500" />
                       </Button>
                     )}
@@ -370,9 +400,18 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
             </div>
 
             {/* Total */}
-            <div className="flex items-center justify-between p-4 bg-slate-50 rounded-lg">
-              <span className="text-lg font-medium">Valor Total</span>
-              <span className="text-2xl font-bold text-emerald-600">{formatCurrency(valorTotal)}</span>
+            <div className="flex items-center justify-between rounded-lg border border-border bg-card p-4">
+              <div>
+                <span className="text-sm font-medium text-muted-foreground">
+                  Valor Total
+                </span>
+                <p className="text-[11px] text-muted-foreground/70">
+                  {`${itensValidos.length} ${itensValidos.length === 1 ? "item" : "itens"} na venda`}
+                </p>
+              </div>
+              <span className="text-2xl font-bold text-emerald-400">
+                {formatCurrency(valorTotal)}
+              </span>
             </div>
 
             {error && (

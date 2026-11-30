@@ -302,7 +302,7 @@ def main() -> int:
                 qtd.fill("2")
                 qtd.dispatch_event("input")
                 page.wait_for_timeout(300)
-                valor = page.get_by_placeholder("Valor unit.").first
+                valor = page.get_by_label("Valor unitário").first
                 assert valor.count() > 0, "campo de valor unitário ausente"
                 valor.fill("1500")
                 valor.dispatch_event("input")
