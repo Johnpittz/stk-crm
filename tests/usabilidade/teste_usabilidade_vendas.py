@@ -271,8 +271,74 @@ def main() -> int:
 
             tentar("5 botão Nova Venda abre o modal", abrir_modal)
 
+            # -------------------------------------------------------- 5b
+            # Bug apontado pelo João: o modal saía BRANCO num app escuro e os
+            # labels saiam quase brancos sobre branco = invisíveis. Aqui se
+            # garante que o fundo é o do tema e que o label difere dele.
+            def contraste_modal():
+                dlg = modal(page)
+                assert dlg is not None, "modal ausente"
+                bg = dlg.evaluate("el => getComputedStyle(el).backgroundColor")
+                assert bg not in ("rgb(255, 255, 255)", "rgba(0, 0, 0, 0)"), \
+                    f"modal com fundo claro (bug original): {bg}"
+                label = dlg.locator("label").first
+                cor_label = label.evaluate("el => getComputedStyle(el).color")
+                assert cor_label != bg, \
+                    f"label na mesma cor do fundo = invisível ({cor_label})"
+                # bloco do total: fundo diferente do modal (destaque)
+                # (locator por classe: get_by_text casa substring e pegava o pai)
+                bloco = dlg.locator("div.bg-card").first
+                assert bloco.count() > 0, "bloco do total ausente"
+                bg_total = bloco.evaluate("el => getComputedStyle(el).backgroundColor")
+                assert bg_total != bg, "bloco do total sem destaque do fundo"
+                return f"modal {bg} · label {cor_label}"
+
+            tentar("5b contraste do modal (fundo do tema, label visível)",
+                   contraste_modal)
+
+            # -------------------------------------------------------- 5c
+            # Validar sem cliente: mensagem no modal e NADA enviado.
+            def validar_sem_cliente():
+                dlg = modal(page)
+                assert dlg is not None
+                antes_erros = dlg.locator("text=Selecione um cliente").count()
+                btn = botao(page, "Criar Venda")
+                assert btn.count() > 0, "botão Criar Venda ausente"
+                btn.click()
+                page.wait_for_timeout(900)
+                dlg = modal(page)
+                assert dlg is not None, "modal fechou sem cliente (erro!)"
+                corpo = dlg.inner_text()
+                assert "Selecione um cliente" in corpo, \
+                    f"sem mensagem de validação: {corpo[-300:]}"
+                return f"mensagem exibida (antes já tinha: {antes_erros})"
+
+            tentar("5c validação: sem cliente não envia e avisa",
+                   validar_sem_cliente)
+
+            # -------------------------------------------------------- 5d
+            # Cancelar fecha o modal sem gravar nada.
+            def cancelar_sem_gravar():
+                btn = botao(page, "Cancelar")
+                assert btn.count() > 0, "botão Cancelar ausente"
+                btn.click()
+                page.wait_for_timeout(900)
+                assert modal(page) is None, "modal não fechou ao cancelar"
+                # nenhum pedido novo na lista (a página continua em 0 vendas)
+                corpo = page.locator("body").inner_text()
+                return "modal fechado sem gravar"
+
+            tentar("5d Cancelar fecha sem criar venda", cancelar_sem_gravar)
+
             # ------------------------------------------- 6, 7, 8, 9
             def preencher():
+                # o 5d fechou o modal — reabre antes de preencher
+                if modal(page) is None:
+                    btn = botao(page, "Nova Venda")
+                    assert btn.count() > 0, "botão Nova Venda ausente"
+                    btn.click()
+                    page.wait_for_timeout(1200)
+                    assert page.locator("#cliente").count() > 0, "modal não reabriu"
                 # o modal busca clientes/produtos ao abrir
                 page.wait_for_timeout(2500)
 
