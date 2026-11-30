@@ -198,3 +198,39 @@ push (deploy) → teste de **usabilidade com cliques reais** em produção
 - Build local continuou dando **SIGKILL/OOM** (RAM ~1.3 GB livre); `tsc` e
   `npm test` (1433) verdes, build validado pela Vercel no push
   (`Vercel – stk-crm-amber = success`).
+
+### 2026-11-30 (tarde) — modal no tema escuro + 15 testes de componente (ec3bb83, usab 15/15)
+
+João apontou o modal "Nova Venda" como "horrível" e pediu o máximo de
+cobertura no módulo.
+
+**Causa visual (cores computadas em produção):** o `DialogContent` tinha
+`bg-white` FIXO — modal branco num app escuro. Os `Label` usam o
+foreground claro do tema → saiam BRANCOS sobre branco (invisíveis); o
+bloco "Valor Total" tinha fundo slate-50 com texto claro; os inputs, por
+usarem as variáveis do tema, saíam escuros dentro do modal claro.
+
+- `components/ui/dialog.tsx`: `bg-white` → `bg-background`, borda/anel/botão
+  de fechar/description nas variáveis do tema. **Corrige TODOS os modais
+  do sistema**, não só o de vendas.
+- `modal-nova-venda.tsx`: seções "Dados da venda" e "Produtos" com divisor;
+  total em `bg-card` com borda, legenda de contagem e emerald-400; valor
+  com prefixo R$; `aria-label="Remover item N"` no botão de lixeira.
+- **BUG REAL corrigido:** o total somava TODAS as linhas (inclusive as sem
+  produto) mas o POST enviava só as válidas → valor exibido ≠ gravado.
+  Agora `valorTotal` soma `itensValidos`.
+- `modal-nova-venda.test.tsx` (NOVO, 15): renderização, validações, cálculo
+  e recálculo do total, preço 0 editável, soma de 2 itens, remover linha,
+  payload completo, status/forma/prazo, erro da API sem fechar, rede fora,
+  sucesso e cancelar.
+- Usabilidade de 12 → **15 verificações**: contraste (cores computadas do
+  modal), validação sem cliente, cancelar sem gravar.
+
+**Resultado:** tsc 0 · **141 arquivos / 1448 testes** · usabilidade
+**15/15 PASS** em produção (modal `rgb(11,15,25)`, label `rgb(241,245,249)`)
+· banco limpo (0 vendas de teste) · 0 erros de JS.
+
+**Pegadinhas registradas:** `Intl.NumberFormat` em pt-BR usa NBSP
+(U+00A0) entre "R$" e o número; label "Cliente *" exige matcher por
+regex; `get_by_text` casa substring (usar classe para o bloco do total);
+Radix precisa dos polyfills de pointer capture em jsdom.
