@@ -230,7 +230,40 @@ usarem as variáveis do tema, saíam escuros dentro do modal claro.
 **15/15 PASS** em produção (modal `rgb(11,15,25)`, label `rgb(241,245,249)`)
 · banco limpo (0 vendas de teste) · 0 erros de JS.
 
-**Pegadinhas registradas:** `Intl.NumberFormat` em pt-BR usa NBSP
-(U+00A0) entre "R$" e o número; label "Cliente *" exige matcher por
-regex; `get_by_text` casa substring (usar classe para o bloco do total);
-Radix precisa dos polyfills de pointer capture em jsdom.
+- **Pegadinhas registradas:** `Intl.NumberFormat` em pt-BR usa NBSP
+  (U+00A0) entre "R$" e o número; label "Cliente *" exige matcher por
+  regex; `get_by_text` casa substring (usar classe para o bloco do total);
+  Radix precisa dos polyfills de pointer capture em jsdom.
+
+### 2026-11-30 (madrugada) — atalho "Converter em Venda" + bug da virada de mês (508d592)
+
+Resposta ao pedido do João: **só dava para lançar venda pelo menu Vendas**;
+não havia atalho no Atendimento. Opção A aprovada e implementada.
+
+- **`ModalNovaVenda` em modo controlado** (20 testes, +5): props `aberto`
+  /`onFechar`, `previa` (cliente/produto/valor da oportunidade),
+  `semGatilho`, `titulo`, `descricao`. Sem elas o comportamento antigo
+  fica idêntico. A prévia é aplicada **uma vez por abertura** (guard em
+  ref) — o objeto é literal no JSX do pai e ganha referência nova a cada
+  render; sem o guard, o re-render voltaria o valor ao original e
+  apagaria o que o vendedor já tinha digitado (cuberto pelo teste 13).
+- **`ModalDetalhesOportunidade`** (+3 testes): botão **"💰 Converter em
+  Venda"** no rodapé de ações, só quando a oportunidade tem cliente
+  vinculado; abre o modal de vendas já preenchido e, no sucesso, chama
+  `onAtualizar`.
+- **BUG ACHADO PELA VIRADA DO MÊS:** `app/api/vendas/route.test.ts` usava
+  datas fixas de novembro (10/11, 12/11) e a rota GET filtra por
+  `periodo=mes` com o mês de HOJE. Na virada de 30/11 para 01/12
+  (00:28 UTC, no meio da sessão) as vendas de teste caíram para fora do
+  filtro e **3 testes verdes passaram a falhar**. Corrigido com
+  `noMes(dia)` — datas relativas. Lição: teste com filtro de período
+  PRECISA de data relativa.
+- **Sessão de usabilidade:** `tests/usabilidade/gerar_sessao_teste.py`
+  cria um usuário temporário (cargo admin), loga pela tela e grava o
+  cookie; `--limpar` apaga tudo. Necessário porque o arquivo
+  `sessao-stk.json` é limpo pelo pruner de 24h e TODA bateria parava.
+  **Nunca imprime senha/token.**
+
+**Resultado:** tsc 0 · **141 arquivos / 1456 testes** · usabilidade
+**vendas 15/15** e **atalho 7/7** em produção (botão verde visível no
+modal, cliente pré-preenchido, cancelar sem gravar, 0 erros de JS).
