@@ -2,6 +2,34 @@
 
 ---
 
+## 2026-12-01 (noite) — DISPARO: sessão morta detectada antes + alerta no Telegram (`0f8093d`)
+
+**Pediu:** "eles todos caíram, mas porque? Isso tá acontecendo com muita frequência".
+Depois: "pode implementar por favor" (3 correções propostas).
+
+**Diagnóstico com dados (45 campanhas):**
+- STK-1 **72%** de sucesso · STK-ADM 20% · STK-2 17% · STK-3 14%
+- Toda falha = `Session status is not as expected` (sessão `FAILED`)
+- A STK-ADM morreu entre 25/11 e 26/11 e ficou **5 dias** sem ninguém perceber
+- O worker **nunca checou a sessão**: campanha de 01/12 levou **~4 h** para
+  falhar 102 números (2,3 min cada) em sessão morta
+
+**O que mudou (TDD,13 testes novos, RED antes):**
+- `status_sessao()` / `listar_sessoes()` — pergunta ao WAHA **antes** de
+  começar; fora de `WORKING` aborta em 1 s e grava `error_log` legível.
+  **Leitura falhou => NÃO bloqueia** (rede ruim não pode parar campanha saudável).
+- `monitorar_sessoes()` — vigia a cada **60 s** e alerta **só na transição**
+  WORKING → fora do ar. Testes: primeiro ciclo ancora, repetir não re-alerta,
+  caiu+voltou+caiu = 2 alertas, voltar não avisa.
+- `enviar_telegram()` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` já no env do
+  worker (sem eles: silenciosamente não avisa). **Ponta a ponta provado.**
+- Migration `108_waha_session_status.sql` — histórico de status (best-effort).
+
+**Gates:** `tsc`=0 · **141 arquivos / 1456 vitest** · **176 unittest do
+worker** · worker publicado e reiniciado (PID 2747860) sem erros.
+
+**Pendente (1 SQL):** rodar a migration 108 no SQL Editor do Supabase.
+
 ## 2026-11-28 — Bateria completa ATENDIMENTO + CLIENTES (João)
 
 **O que mudou**

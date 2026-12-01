@@ -37,6 +37,33 @@
 - **Fora do escopo, reportado:** `/produtos` e `app/api/promocoes` usam
   `preco_venda`/`codigo_erp`, colunas que **não existem** → 400 (bug pré-existente).
 
+**01/12/2026 (noite) — DISPARO: SESSÕES MORTAS DETECTADAS + ALERTA NO TELEGRAM (`0f8093d`)**
+
+- **Diagnóstico (45 campanhas):** STK-1 = **72%** de sucesso; STK-ADM
+  20%, STK-2 17%, STK-3 14%. **Toda falha** vinha de `Session status is
+  not as expected` (sessão `FAILED`). A STK-ADM morreu entre 25/11 e
+  26/11 e ficou **5 dias** sem ninguém perceber.
+- **O worker nunca checou a sessão** — a campanha de 01/12 levou **~4 h**
+  para falhar 102 números (2,3 min cada) em sessão morta.
+- **3 correções TDD (13 testes novos, RED antes):**
+  1. `status_sessao()`/`listar_sessoes()` — pergunta ao WAHA **antes** de
+     começar; fora de `WORKING` aborta em 1 s e marca a campanha com
+     `error_log` legível. **Leitura falhou => NÃO bloqueia** (rede ruim não
+     pode parar campanha saudável).
+  2. `monitorar_sessoes()` — vigia a cada **60 s** e avisa **só na
+     transição** WORKING → fora do ar (sem transição, sem alerta; voltar
+     não avisa). Testes: primeiro ciclo ancora, repetir não re-alerta,
+     caiu+voltou+caiu = 2 alertas.
+  3. `enviar_telegram()` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` no env
+     do worker (**já configurados**; sem eles, silenciosamente não avisa).
+     **Ponta a ponta provado: mensagem entregue no chat do João.**
+- ⚠️ **PENDÊNCIA (1 SQL para o João):** `supabase/migrations/108_waha_session_status.sql`
+  — histórico de status por sessão. O worker grava **best-effort**: sem a
+  tabela o alerta segue funcionando; com ela dá para responder "por que
+  caiu tanto" olhando as transições.
+- **Gates:** `tsc`=0 · **141 arquivos / 1456 vitest** · **176 unittest do
+  worker** · worker publicado e reiniciado (PID 2747860) sem erros.
+
 **25/11/2026 (tarde) — FASE 2 DA USINA NO AR (captação + gatilho + visita técnica)**
 
 - **Landing pública `/usina`** ("quanto posso economizar"): estimativa ao vivo com
