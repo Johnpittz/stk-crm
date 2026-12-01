@@ -137,6 +137,7 @@ class TestProcessarPulaContatoInvalido(unittest.TestCase):
             "sent": 0, "failed": 0, "intervalo": 1, "intervalo_passos": 1,
         }
         with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
              mock.patch.object(w, "status_atual", return_value="running"), \
              mock.patch.object(w, "supabase_rest", return_value=(200, [])), \
              mock.patch.object(w, "resolver_nome", return_value=""), \
@@ -314,3 +315,160 @@ class TestResolverContato(unittest.TestCase):
         w.resolver_contato("5562999990000@c.us", "STK-7", consultar=fake)
         self.assertEqual(vistas.get("session"), "STK-7")
         self.assertEqual(vistas.get("phone"), "5562999990000")
+
+
+class TestChecagemSessaoAntesDeDisparar(unittest.TestCase):
+    """Pedido do João (01/12): o worker gastava HORAS tentando enviar em
+    sessão morta (102 números × ~2 min = quase4 h) porque só descobria
+    a sessão FAILED no primeiro envio. Agora ele pergunta ao WAHA ANTES.
+
+    Regra: consulta falhou (rede) => NÃO bloqueia (melhor tentar do que
+    parar uma campanha saudável); sessão respondida fora de WORKING =>
+    aborta sem chamar enviar_passo.
+    """
+
+    def _campanha(self):
+        return {
+            "id": "c-sessao",
+            "name": "Teste de sessão",
+            "instancia": "STK-ADM",
+            "numbers": ["62999990000", "62999990001"],
+            "fluxo_mensagens": [{"type": "text", "content": "Oi"}],
+        }
+
+    def test_status_sessao_lê_o_status_da_sessao_certa(self):
+        vistas = {}
+
+        def fake(path, params):
+            vistas["path"] = path
+            return 200, [
+                {"name": "STK-1", "status": "WORKING"},
+                {"name": "STK-ADM", "status": "FAILED"},
+            ]
+
+        st = w.status_sessao("STK-ADM", consultar=fake)
+        self.assertEqual(st, "FAILED")
+        self.assertEqual(vistas["path"], "/api/sessions")
+
+    def test_status_sessao_inexistente_e_none(self):
+        def fake(path, params):
+            return 200, [{"name": "STK-1", "status": "WORKING"}]
+        self.assertIsNone(w.status_sessao("STK-99", consultar=fake))
+
+    def test_consulta_quebrada_devolve_none_e_nao_bloqueia(self):
+        def fake(path, params):
+            return 0, "timeout"
+        self.assertIsNone(w.status_sessao("STK-ADM", consultar=fake))
+
+    @mock.patch.object(w, "reclamar_campanha", return_value=True)
+    @mock.patch.object(w, "status_atual", return_value="running")
+    @mock.patch.object(w, "atualizar_contadores")
+    @mock.patch.object(w, "enviar_passo")
+    @mock.patch.object(w, "resolver_contato")
+    @mock.patch.object(w, "status_sessao", return_value="FAILED")
+    def test_sessao_morta_aborta_sem_enviar_nada(
+        self, _st, resolver, enviar, contadores, _status_campanha, _reclamar,
+    ):
+        w.processar_campanha(self._campanha())
+
+        # não chegou a perguntar nem a enviar para ninguém
+        resolver.assert_not_called()
+        enviar.assert_not_called()
+        # e a campanha foi marcada com motivo legível (a UI mostra)
+        kwargs = contadores.call_args.kwargs
+        self.assertEqual(kwargs.get("status"), "failed")
+        self.assertIn("STK-ADM", kwargs.get("error_log", ""))
+        self.assertIn("FAILED", kwargs.get("error_log", ""))
+
+    @mock.patch.object(w, "reclamar_campanha", return_value=True)
+    @mock.patch.object(w, "status_atual", return_value="running")
+    @mock.patch.object(w, "atualizar_contadores")
+    @mock.patch.object(w, "enviar_passo", return_value=(200, {}, "chat@c.us"))
+    @mock.patch.object(w, "resolver_contato")
+    @mock.patch.object(w, "status_sessao", return_value="WORKING")
+    def test_sessao_working_prossegue_normalmente(
+        self, _st, resolver, enviar, _contadores, _status_campanha, _reclamar,
+    ):
+        resolver.return_value = ("5562999990000@c.us", True)
+        w.processar_campanha(self._campanha())
+        resolver.assert_called()
+        enviar.assert_called()
+
+    @mock.patch.object(w, "reclamar_campanha", return_value=True)
+    @mock.patch.object(w, "status_atual", return_value="running")
+    @mock.patch.object(w, "atualizar_contadores")
+    @mock.patch.object(w, "enviar_passo", return_value=(200, {}, "chat@c.us"))
+    @mock.patch.object(w, "resolver_contato")
+    @mock.patch.object(w, "status_sessao", return_value=None)
+    def test_consulta_indisponivel_nao_bloqueia_a_campanha(
+        self, _st, resolver, enviar, _contadores, _status_campanha, _reclamar,
+    ):
+        resolver.return_value = ("5562999990000@c.us", True)
+        w.processar_campanha(self._campanha())
+        enviar.assert_called()
+
+
+class TestMonitorDeSessoes(unittest.TestCase):
+    """Pedido do João (01/12): "está acontecendo com muita frequência e eu
+    só descubro quando a campanha falha". O worker passa a vigiar as
+    sessões e avisar no Telegram SÓ na transição WORKING -> fora do ar —
+    sem isso, o alerta viraria spam a cada ciclo.
+    """
+
+    def setUp(self):
+        w._ultimas_sessoes.clear()
+        self.enviados = []
+        self.gravados = []
+
+    def _rodar(self, status_dict):
+        return w.monitorar_sessoes(
+            listar=lambda: status_dict,
+            avisar=lambda msg: self.enviados.append(msg),
+            gravar=lambda sessao, st: self.gravados.append((sessao, st)),
+        )
+
+    def test_primeiro_ciclo_nao_alerta(self):
+        # primeira leitura só ancora o estado — ainda não sabíamos nada
+        eventos = self._rodar({"STK-1": "WORKING", "STK-ADM": "FAILED"})
+        self.assertEqual(eventos, [])
+        self.assertEqual(self.enviados, [])
+
+    def test_queda_dispara_um_unico_alerta(self):
+        self._rodar({"STK-ADM": "WORKING"})           # ancorou WORKING
+        eventos = self._rodar({"STK-ADM": "FAILED"})  # caiu
+        self.assertEqual(len(eventos), 1)
+        self.assertEqual(len(self.enviados), 1)
+        self.assertIn("STK-ADM", self.enviados[0])
+        self.assertIn("FAILED", self.enviados[0])
+
+    def test_repetir_o_estado_nao_vira_spam(self):
+        self._rodar({"STK-ADM": "WORKING"})
+        self._rodar({"STK-ADM": "FAILED"})
+        self._rodar({"STK-ADM": "FAILED"})
+        self._rodar({"STK-ADM": "FAILED"})
+        self.assertEqual(len(self.enviados), 1)   # só a transição
+
+    def test_queda_e_volta_geram_dois_alertas(self):
+        self._rodar({"STK-2": "WORKING"})
+        self._rodar({"STK-2": "FAILED"})   # caiu
+        self._rodar({"STK-2": "WORKING"})  # voltou (sem alerta de volta)
+        self._rodar({"STK-2": "FAILED"})   # caiu de novo
+        self.assertEqual(len(self.enviados), 2)
+
+    def test_volta_para_working_nao_alerta(self):
+        self._rodar({"STK-3": "FAILED"})
+        self._rodar({"STK-3": "WORKING"})
+        self.assertEqual(self.enviados, [])
+
+    def test_grava_historico_para_diagnostico(self):
+        self._rodar({"STK-1": "WORKING"})
+        self._rodar({"STK-1": "FAILED"})
+        # histórico registra TUDO (não só transições) — é o que permite
+        # responder "por que caiu com frequência" na próxima vez
+        self.assertIn(("STK-1", "FAILED"), self.gravados)
+
+    def test_aviso_menciona_o_que_fazer(self):
+        self._rodar({"STK-ADM": "WORKING"})
+        self._rodar({"STK-ADM": "SCAN_QR_CODE"})
+        msg = self.enviados[0].lower()
+        self.assertIn("qr", msg)

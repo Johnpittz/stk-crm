@@ -42,6 +42,9 @@ POLL_SECONDS = float(os.environ.get("DISPARO_POLL_SECONDS", "5"))
 REQUEST_TIMEOUT = float(os.environ.get("DISPARO_TIMEOUT", "30"))
 # F0.2 — agendador único (docs/plano-acao-modulos.md)
 AGENDADOR_POLL_SECONDS = float(os.environ.get("DISPARO_AGENDADOR_POLL", "60"))
+# Vigia as sessões do WAHA de quanto em quanto segundos (queda vira
+# alerta no Telegram). 60s: rápido o bastante para descobrir a tempo.
+MONITOR_SESSOES_SEG = float(os.environ.get("DISPARO_MONITOR_SESSOES", "60"))
 # Padrão 1 = dry-run (só imprime). Na Fase 0 os handlers são somente-leitura;
 # nas Fases 1/2 cada handler ganha o próprio corte de segurança.
 AGENDADOR_DRY_RUN = os.environ.get("AGENDADOR_DRY_RUN", "1").strip().lower() not in ("0", "false", "no")
@@ -103,6 +106,110 @@ def waha_get(path: str, params: dict):
     query = urllib.parse.urlencode(params)
     return _http("GET", f"{WAHA_URL}{path}?{query}", None,
                  headers={"X-Api-Key": WAHA_KEY})
+
+
+def status_sessao(session: str, consultar=None) -> str | None:
+    """Status atual da sessão no WAHA (WORKING / FAILED / SCAN_QR_CODE...).
+
+    None = não conseguiu consultar (rede fora, sessão inexistente) — o
+    chamador decide; devolvemos None para NUNCA travar uma campanha
+    saudável por causa de um timeout de leitura.
+    """
+    consulta = consultar or (lambda p, q: waha_get(p, q))
+    try:
+        status, data = consulta("/api/sessions", {})
+    except Exception:
+        return None
+    if status != 200 or not isinstance(data, list):
+        return None
+    for s in data:
+        if isinstance(s, dict) and s.get("name") == session:
+            return s.get("status")
+    return None
+
+
+def listar_sessoes(consultar=None) -> dict:
+    """{nome: status} de todas as sessões do WAHA ({} se não conseguiu)."""
+    consulta = consultar or (lambda p, q: waha_get(p, q))
+    try:
+        status, data = consulta("/api/sessions", {})
+    except Exception:
+        return {}
+    if status != 200 or not isinstance(data, list):
+        return {}
+    return {
+        s.get("name"): s.get("status")
+        for s in data
+        if isinstance(s, dict) and s.get("name")
+    }
+
+
+# Estado do monitor: última sessão vista por nome. Só assim o alerta sai
+# na TRANSIÇÃO (caindo) e não a cada ciclo — senão vira spam.
+_ultimas_sessoes: dict = {}
+
+
+def monitorar_sessoes(listar=None, avisar=None, gravar=None) -> list:
+    """Compara o status atual com o anterior e avisa só quando CAI.
+
+    - gravar: histórico completo em waha_session_status (é o que permite
+      responder "por que caiu tanto" na próxima vez);
+    - avisar: Telegram, apenas na transição WORKING -> fora de WORKING;
+      volta para WORKING não gera alerta (o importante é a queda).
+    """
+    status_atual_map = (listar or listar_sessoes)()
+    eventos = []
+    for nome, st in status_atual_map.items():
+        anterior = _ultimas_sessoes.get(nome)
+        _ultimas_sessoes[nome] = st
+        if gravar:
+            try:
+                gravar(nome, st)
+            except Exception:
+                pass
+        # primeiro ciclo: ainda não tínhamos referência, não alerta
+        if anterior is None or anterior == st:
+            continue
+        if anterior == "WORKING" and st != "WORKING":
+            evento = {"session": nome, "de": anterior, "para": st}
+            eventos.append(evento)
+            if avisar:
+                msg = (
+                    f"⚠️ Sessão do WhatsApp {nome} caiu: {anterior} → {st}\n"
+                    f"Escaneie o QR Code (WhatsApp → Aparelhos conectados → "
+                    f"Conectar aparelho). Disparos ficam bloqueados até isso."
+                )
+                try:
+                    avisar(msg)
+                except Exception:
+                    pass
+    return eventos
+
+
+def gravar_status_sessao(nome: str, status: str) -> None:
+    """Histórico em waha_session_status — é o que permite responder
+    'por que caiu tanto' olhando as transições de um período."""
+    supabase_rest(
+        "POST", "waha_session_status",
+        payload={"session": nome, "status": status},
+    )
+
+
+def enviar_telegram(texto: str) -> bool:
+    """Envia alerta ao Telegram. Sem token/chat configurados: faz nada
+    (o worker continua funcionando, só sem o aviso)."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "")
+    if not token or not chat:
+        return False
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    status, body = _http("POST", url, {"chat_id": chat, "text": texto},
+                         headers={"Content-Type": "application/json"})
+    ok = 200 <= status < 300
+    if not ok:
+        print(f"[Worker] Telegram falhou: HTTP {status} {str(body)[:200]}",
+              file=sys.stderr)
+    return ok
 
 
 def resolver_contato(chat_id: str, session: str, consultar=None) -> tuple:
@@ -395,6 +502,22 @@ def processar_campanha(campaign: dict) -> None:
     start = offset_retomada(campaign)
     sent = int(campaign.get("sent") or 0)
     failed = int(campaign.get("failed") or 0)
+
+    # ── Checagem ANTES de disparar ────────────────────────────────────
+    # Sessão morta não recebe nada, e tentar assim só gasta horas:
+    # em 01/12 a campanha "GD 30% grupo B" levou ~4 h para falhar102
+    # números (2,3 min cada) porque a STK-ADM estava FAILED. Aqui a
+    # pergunta é uma; se a leitura falhar (rede), segue do mesmo jeito.
+    st_sessao = status_sessao(session)
+    if st_sessao is not None and st_sessao != "WORKING":
+        motivo = (
+            f"Sessão {session} está '{st_sessao}' — escaneie o QR Code no "
+            f"WhatsApp (disparo interrompido antes de enviar qualquer mensagem)"
+        )
+        print(f"[Worker] BLOQUEADO: {motivo}", file=sys.stderr)
+        atualizar_contadores(cid, sent, failed,
+                             status="failed", error_log=motivo)
+        return
 
     print(f"[Worker] Campanha '{campaign.get('name')}' sessão={session} "
           f"contatos={len(numbers)} offset={start} passos={len(passos)}")
@@ -962,12 +1085,26 @@ def main() -> None:
 
     ultimo_agendador = 0.0
     ultimo_fila_axs = 0.0
+    ultimo_monitor = 0.0
     while True:
         try:
             for campaign in buscar_campanhas_running():
                 processar_campanha(campaign)
         except Exception as e:  # nunca morrer por 1 erro
             print(f"[Worker] Erro no loop: {e}", file=sys.stderr)
+        # Vigia as sessões do WhatsApp: grava o histórico e avisa no
+        # Telegram SÓ quando uma cai (transição WORKING -> fora). É o
+        # alerta que faltava: antes só dava pra descobrir quando a
+        # campanha falhava dias depois.
+        try:
+            if time.time() - ultimo_monitor >= MONITOR_SESSOES_SEG:
+                ultimo_monitor = time.time()
+                eventos = monitorar_sessoes(avisar=enviar_telegram,
+                                            gravar=gravar_status_sessao)
+                for ev in eventos:
+                    print(f"[Worker] ALERTA de sessão: {ev}", file=sys.stderr)
+        except Exception as e:
+            print(f"[Worker] Erro no monitor de sessões: {e}", file=sys.stderr)
         try:
             if time.time() - ultimo_agendador >= AGENDADOR_POLL_SECONDS:
                 ultimo_agendador = time.time()
