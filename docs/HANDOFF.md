@@ -50,10 +50,12 @@
      começar; fora de `WORKING` aborta em 1 s e marca a campanha com
      `error_log` legível. **Leitura falhou => NÃO bloqueia** (rede ruim não
      pode parar campanha saudável).
-  2. `monitorar_sessoes()` — vigia a cada **60 s** e avisa **só na
-     transição** WORKING → fora do ar (sem transição, sem alerta; voltar
-     não avisa). Testes: primeiro ciclo ancora, repetir não re-alerta,
-     caiu+voltou+caiu = 2 alertas.
+  2. `monitorar_sessoes()` — vigia a cada **6h (4 leituras/dia)** e avisa
+     **só na transição** WORKING → fora do ar (sem transição, sem alerta;
+     voltar não avisa). Testes: primeiro ciclo ancora, repetir não re-alerta,
+     caiu+voltou+caiu = 2 alertas. **João pediu para não bater no WAHA a
+     cada minuto** (60s = 1440 req/dia) → `DISPARO_MONITOR_SESSOES` sobe o
+     aperto se um dia precisar.
   3. `enviar_telegram()` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` no env
      do worker (**já configurados**; sem eles, silenciosamente não avisa).
      **Ponta a ponta provado: mensagem entregue no chat do João.**

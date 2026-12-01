@@ -18,9 +18,11 @@ Depois: "pode implementar por favor" (3 correções propostas).
 - `status_sessao()` / `listar_sessoes()` — pergunta ao WAHA **antes** de
   começar; fora de `WORKING` aborta em 1 s e grava `error_log` legível.
   **Leitura falhou => NÃO bloqueia** (rede ruim não pode parar campanha saudável).
-- `monitorar_sessoes()` — vigia a cada **60 s** e alerta **só na transição**
-  WORKING → fora do ar. Testes: primeiro ciclo ancora, repetir não re-alerta,
-  caiu+voltou+caiu = 2 alertas, voltar não avisa.
+- `monitorar_sessoes()` — vigia a cada **6h (4 leituras/dia; João pediu
+  para não gerar requisição demais — 60s seriam 1440/dia)** e alerta
+  **só na transição** WORKING → fora do ar. Testes: primeiro ciclo
+  ancora, repetir não re-alerta, caiu+voltou+caiu = 2 alertas, voltar
+  não avisa. Aperto configurável por `DISPARO_MONITOR_SESSOES`.
 - `enviar_telegram()` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` já no env do
   worker (sem eles: silenciosamente não avisa). **Ponta a ponta provado.**
 - Migration `108_waha_session_status.sql` — histórico de status (best-effort).

@@ -43,8 +43,10 @@ REQUEST_TIMEOUT = float(os.environ.get("DISPARO_TIMEOUT", "30"))
 # F0.2 — agendador único (docs/plano-acao-modulos.md)
 AGENDADOR_POLL_SECONDS = float(os.environ.get("DISPARO_AGENDADOR_POLL", "60"))
 # Vigia as sessões do WAHA de quanto em quanto segundos (queda vira
-# alerta no Telegram). 60s: rápido o bastante para descobrir a tempo.
-MONITOR_SESSOES_SEG = float(os.environ.get("DISPARO_MONITOR_SESSOES", "60"))
+# alerta no Telegram). Padrão 6h = 4 leituras/dia: João pediu para não
+# ficar batendo no WAHA a cada minuto (60s seriam 1440 req/dia).
+# Quem quiser mais aperto passa DISPARO_MONITOR_SESSOES=300 no env.
+MONITOR_SESSOES_SEG = float(os.environ.get("DISPARO_MONITOR_SESSOES", "21600"))
 # Padrão 1 = dry-run (só imprime). Na Fase 0 os handlers são somente-leitura;
 # nas Fases 1/2 cada handler ganha o próprio corte de segurança.
 AGENDADOR_DRY_RUN = os.environ.get("AGENDADOR_DRY_RUN", "1").strip().lower() not in ("0", "false", "no")
