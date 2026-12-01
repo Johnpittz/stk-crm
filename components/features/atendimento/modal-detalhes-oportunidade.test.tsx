@@ -22,6 +22,18 @@ vi.mock("@/lib/supabase/client", () => ({
 vi.mock("@/components/features/propostas/botao-proposta", () => ({
   BotaoProposta: () => null,
 }))
+// O atalho "Converter em Venda" usa o modal real de vendas (que já tem 20
+// testes dele). Aqui só importa O QUE o Atendimento passa para ele.
+vi.mock("@/components/features/vendas/modal-nova-venda", () => ({
+  ModalNovaVenda: (props: any) =>
+    props.aberto ? (
+      <div
+        data-testid="modal-venda"
+        data-previa={JSON.stringify(props.previa ?? null)}
+        data-titulo={props.titulo}
+      />
+    ) : null,
+}))
 
 import { ModalDetalhesOportunidade } from "./modal-detalhes-oportunidade"
 
@@ -46,6 +58,14 @@ const OPORTUNIDADE = {
 }
 
 const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+
+/** Mesma oportunidade, mas VINCULADA a um cliente (sem cliente não converte). */
+const OPORTUNIDADE_COM_CLIENTE = {
+  ...OPORTUNIDADE,
+  valor_venda: 4500,
+  produto_id: "p-gd",
+  clientes: { id: "cli-1", nome_razao_social: "Padaria São João" },
+}
 
 describe("ModalDetalhesOportunidade — quadro maior + anotação", () => {
   beforeEach(() => {
@@ -113,6 +133,68 @@ describe("ModalDetalhesOportunidade — quadro maior + anotação", () => {
     fireEvent.click(screen.getByText("Salvar anotação"))
     await waitFor(() => {
       expect(screen.getByText(/Anotação salva/)).toBeTruthy()
+    })
+  })
+})
+
+/**
+ * 30/11 — Atalho "Converter em Venda" (pedido do João: antes só dava para
+ * lançar venda pelo menu Vendas; a opção A aprovada foi um atalho aqui).
+ * O Atendimento só oferece o atalho quando a oportunidade tem cliente.
+ */
+describe("ModalDetalhesOportunidade — atalho Converter em Venda", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", fetchMock)
+    fetchMock.mockClear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  function abrirCom(opport: typeof OPORTUNIDADE | typeof OPORTUNIDADE_COM_CLIENTE) {
+    return render(
+      <ModalDetalhesOportunidade
+        oportunidade={opport as never}
+        aberto
+        onClose={() => {}}
+        onAtualizar={() => {}}
+      />,
+    )
+  }
+
+  it("mostra o atalho quando a oportunidade TEM cliente", async () => {
+    abrirCom(OPORTUNIDADE_COM_CLIENTE)
+    await screen.findByRole("dialog")
+    expect(
+      screen.getByRole("button", { name: /Converter em Venda/ }),
+    ).toBeTruthy()
+  })
+
+  it("NÃO mostra o atalho quando não há cliente vinculado", async () => {
+    abrirCom(OPORTUNIDADE) // clientes: null
+    await screen.findByRole("dialog")
+    expect(
+      screen.queryByRole("button", { name: /Converter em Venda/ }),
+    ).toBeNull()
+  })
+
+  it("ao clicar, abre a venda já com cliente, produto e valor da oportunidade", async () => {
+    abrirCom(OPORTUNIDADE_COM_CLIENTE)
+    await screen.findByRole("dialog")
+
+    expect(screen.queryByTestId("modal-venda")).toBeNull()
+    fireEvent.click(
+      screen.getByRole("button", { name: /Converter em Venda/ }),
+    )
+
+    const modal = await screen.findByTestId("modal-venda")
+    expect(modal.getAttribute("data-titulo")).toBe("Converter em Venda")
+    expect(JSON.parse(modal.getAttribute("data-previa") || "null")).toEqual({
+      cliente_id: "cli-1",
+      produto_id: "p-gd",
+      valor_unitario: 4500,
     })
   })
 })

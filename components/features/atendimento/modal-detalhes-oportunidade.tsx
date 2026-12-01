@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { montarCorpoEdicao } from "@/lib/oportunidades/corpo-edicao";
 import { BotaoProposta } from "@/components/features/propostas/botao-proposta";
+import { ModalNovaVenda } from "@/components/features/vendas/modal-nova-venda";
 
 // ─── Colunas do Funil de Vendas (mesmo do Kanban) ───
 const colunas = [
@@ -145,6 +146,8 @@ export function ModalDetalhesOportunidade({
   // (que só aparece em oportunidade concluída).
   const [salvandoAnotacao, setSalvandoAnotacao] = useState(false);
   const [anotacaoSalva, setAnotacaoSalva] = useState(false);
+  // Atalho "Converter em Venda" — abre o modal de vendas já preenchido
+  const [converterVenda, setConverterVenda] = useState(false);
   const supabase = createClient();
 
   const [form, setForm] = useState({
@@ -821,6 +824,20 @@ export function ModalDetalhesOportunidade({
                   {/* Fase 6 / C4 — documento de proposta */}
                   <BotaoProposta oportunidadeId={oportunidade.id} />
 
+                  {/* Atalho pedido pelo João (30/11): lançar a venda sem
+                      sair do Atendimento. Sem cliente vinculado não há o
+                      que converter, então o botão nem aparece. */}
+                  {oportunidade.clientes?.id && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setConverterVenda(true)}
+                      className="border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
+                    >
+                      💰 Converter em Venda
+                    </Button>
+                  )}
+
                   <Button
                     size="sm"
                     variant="ghost"
@@ -835,6 +852,25 @@ export function ModalDetalhesOportunidade({
           )}
         </div>
       </DialogContent>
+
+      {/* Modal de vendas em modo controlado: cliente, produto e valor já
+          vêm da oportunidade — o vendedor só confirma. */}
+      <ModalNovaVenda
+        aberto={converterVenda}
+        onFechar={() => setConverterVenda(false)}
+        onSuccess={() => {
+          setConverterVenda(false);
+          onAtualizar();
+        }}
+        semGatilho
+        titulo="Converter em Venda"
+        descricao={`Lance a venda de ${oportunidade?.clientes?.nome_razao_social || "esta oportunidade"} com os dados já preenchidos.`}
+        previa={{
+          cliente_id: oportunidade?.clientes?.id,
+          produto_id: oportunidade?.produto_id || undefined,
+          valor_unitario: oportunidade?.valor_venda || undefined,
+        }}
+      />
     </Dialog>
   );
 }

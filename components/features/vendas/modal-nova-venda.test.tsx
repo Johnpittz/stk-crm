@@ -15,6 +15,7 @@
  *   9  sucesso fecha o modal e chama onSuccess
  *  10  status/forma/prazo enviados como estão no formulário
  */
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   render,
@@ -416,5 +417,113 @@ describe("ModalNovaVenda — envio", () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(onSuccessMock).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * ─── Converter OPORTUNIDADE em VENDA (atalho do Atendimento) ──────────────
+ * O João apontou que só dava para lançar venda pelo menu Vendas; a opção A
+ * aprovada foi um botão "Converter em Venda" no modal da oportunidade, que
+ * já vem com cliente/produto/valor da oportunidade. Aqui se testa o modo
+ * controlado do ModalNovaVenda que esse atalho usa.
+ */
+describe("ModalNovaVenda — modo controlado (atalho do Atendimento)", () => {
+  const PREVIA = {
+    cliente_id: "cli-1",
+    produto_id: "p-gd",
+    valor_unitario: 4500,
+  };
+
+  it("11 — semGatilho: não renderiza o botão 'Nova Venda' e abre sozinho", async () => {
+    render(
+      <ModalNovaVenda
+        aberto
+        semGatilho
+        titulo="Converter em Venda"
+        onFechar={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Nova Venda/ })).toBeNull();
+    // o portal do Radix monta num tick seguinte
+    await waitFor(() => expect(screen.getByLabelText(/cliente/i)).toBeTruthy());
+    // título contextual (o Atendimento não chama de "Nova Venda")
+    expect(screen.getByRole("dialog").textContent).toContain("Converter em Venda");
+  });
+
+  it("12 — a prévia já chega com cliente, produto e valor (total bate)", async () => {
+    render(<ModalNovaVenda aberto semGatilho onFechar={vi.fn()} previa={PREVIA} />);
+    await waitFor(() => expect(mockSupabase.from).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByLabelText(/cliente/i)).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 60));
+
+    // total = valor da oportunidade (produto já na linha, qtd 1)
+    expect(totalDaVenda()).toBe("R$ 4.500,00");
+    // e o payload leva exatamente o que a oportunidade tinha
+    fireEvent.click(screen.getByRole("button", { name: /Criar Venda/ }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const corpo = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(corpo.cliente_id).toBe("cli-1");
+    expect(corpo.itens).toHaveLength(1);
+    expect(corpo.itens[0].produto_id).toBe("p-gd");
+    expect(corpo.itens[0].valor_unitario).toBe(4500);
+    expect(corpo.valor_total).toBe(4500);
+  });
+
+  it("13 — a prévia é aplicada UMA vez: re-render não zera o que o usuário digitou", async () => {
+    function App() {
+      // forçamos re-renders com NOVA referência de previa (caso real: o pai
+      // do Atendimento re-renderiza a cada tecla/estado)
+      const [n, setN] = useState(0);
+      return (
+        <div>
+          <button onClick={() => setN((v) => v + 1)}>rerender {n}</button>
+          <ModalNovaVenda
+            aberto
+            semGatilho
+            onFechar={vi.fn()}
+            previa={{ ...PREVIA }}
+          />
+        </div>
+      );
+    }
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText(/cliente/i)).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 60));
+
+    // usuário muda o valor depois da prévia
+    const valor = screen.getByLabelText("Valor unitário");
+    fireEvent.change(valor, { target: { value: "7000" } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(totalDaVenda()).toBe("R$ 7.000,00");
+
+    // re-render do pai (nova referência de previa) não pode voltar a 4.500.
+    // hidden: true porque o Radix marca o resto da página como aria-hidden.
+    fireEvent.click(
+      screen.getByRole("button", { name: /rerender/, hidden: true }),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(totalDaVenda()).toBe("R$ 7.000,00");
+  });
+
+  it("14 — sucesso fecha pelo pai (onFechar) e avisa onSuccess", async () => {
+    const onFechar = vi.fn();
+    render(
+      <ModalNovaVenda aberto semGatilho onFechar={onFechar} onSuccess={onSuccess} previa={PREVIA} />,
+    );
+    await waitFor(() => expect(screen.getByLabelText(/cliente/i)).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 60));
+
+    fireEvent.click(screen.getByRole("button", { name: /Criar Venda/ }));
+    await waitFor(() => expect(onSuccessMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onFechar).toHaveBeenCalledTimes(1));
+  });
+
+  it("15 — Cancelar no modo controlado também fecha pelo pai", async () => {
+    const onFechar = vi.fn();
+    render(<ModalNovaVenda aberto semGatilho onFechar={onFechar} />);
+    await waitFor(() => expect(screen.getByLabelText(/cliente/i)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Cancelar$/ }));
+    expect(onFechar).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

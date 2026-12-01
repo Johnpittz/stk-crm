@@ -57,9 +57,20 @@ function logar(id: string, cargo: string) {
   cenario.estado.usuario = { id, email: `${id}@x.com`, cargo };
 }
 
+/**
+ * Dia do MÊS CORRENTE em AAAA-MM-DD.
+ * A rota GET filtra por periodo=mes (padrão) usando o mês de hoje, então
+ * data fixa envelhece: em 30/11 os testes passavam e na virada para 01/12
+ * tudo caiu para fora do filtro. Por isso as datas daqui são relativas.
+ */
+function noMes(dia: number): string {
+  const hoje = new Date();
+  return `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
+}
+
 const VENDA_BASE = {
   cliente_id: "cli-1",
-  data_venda: "2026-11-24",
+  data_venda: noMes(24),
   valor_total: 1000,
 };
 
@@ -85,9 +96,9 @@ beforeEach(() => {
       valor_total: 500,
       valor_final: 500,
       status: "confirmada",
-      data_venda: "2026-11-10",
+      data_venda: noMes(10),
       numero_pedido: "V001",
-      created_at: "2026-11-10T08:00:00.000Z",
+      created_at: `${noMes(10)}T08:00:00.000Z`,
     },
     {
       id: "v-2",
@@ -96,9 +107,9 @@ beforeEach(() => {
       valor_total: 800,
       valor_final: 750,
       status: "confirmada",
-      data_venda: "2026-11-12",
+      data_venda: noMes(12),
       numero_pedido: "V002",
-      created_at: "2026-11-12T09:00:00.000Z",
+      created_at: `${noMes(12)}T09:00:00.000Z`,
     }
   );
 });

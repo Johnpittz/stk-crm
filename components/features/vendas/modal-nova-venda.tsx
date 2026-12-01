@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Plus, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,15 +44,71 @@ interface ItemVenda {
 
 interface ModalNovaVendaProps {
   onSuccess?: () => void;
+  /**
+   * Abertura CONTROLADA — quando outro módulo (Atendimento) abre o modal
+   * com o próprio botão. Sem esta prop o modal se abre pelo gatilho interno.
+   */
+  aberto?: boolean;
+  /** Chamado ao fechar (sucesso ou cancelar) no modo controlado. */
+  onFechar?: () => void;
+  /**
+   * Pré-preenchimento vindo de uma oportunidade ("Converter em Venda"):
+   * cliente, produto e valor já vêm da oportunidade e o vendedor só confirma.
+   */
+  previa?: {
+    cliente_id?: string;
+    produto_id?: string;
+    valor_unitario?: number;
+  };
+  /** Esconde o botão "Nova Venda" — o chamador tem o próprio. */
+  semGatilho?: boolean;
+  /** Título/descrição contextuais (ex.: "Converter em Venda"). */
+  titulo?: string;
+  descricao?: string;
 }
 
-export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
-  const [open, setOpen] = useState(false);
+export function ModalNovaVenda({
+  onSuccess,
+  aberto,
+  onFechar,
+  previa,
+  semGatilho = false,
+  titulo,
+  descricao,
+}: ModalNovaVendaProps) {
+  const controlado = typeof aberto === "boolean";
+  const [interno, setInterno] = useState(false);
+  const open = controlado ? aberto : interno;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [carregandoDados, setCarregandoDados] = useState(false);
+
+  /**
+   * A prévia é aplicada UMA vez por abertura. Sem este guard, o objeto
+   * `previa` (literal no JSX do pai, referência nova a cada render)
+   * re-renderia o efeito e voltaria o valor ao original — apagando o que
+   * o vendedor já tinha digitado.
+   */
+  const previaAplicada = useRef(false);
+  /** Espelho da prop `previa` para o efeito de fetch (evita re-render em cadeia). */
+  const previaRef = useRef(previa);
+  previaRef.current = previa;
+
+  /** Fecha pelo DONO do estado (o Atendimento precisa saber que fechou). */
+  const fechar = () => {
+    if (!controlado) setInterno(false);
+    previaAplicada.current = false;
+    onFechar?.();
+  };
+  const setOpen = (v: boolean) => {
+    if (v) {
+      if (!controlado) setInterno(true);
+    } else {
+      fechar();
+    }
+  };
 
   const [form, setForm] = useState({
     cliente_id: "",
@@ -91,6 +147,30 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
 
       setClientes(clientesData || []);
       setProdutos(produtosData || []);
+
+      // Pré-venda ("Converter em Venda"): aplica cliente/produto/valor já
+      // com os dados frescos, para o preço de tabela valer quando a
+      // oportunidade não trouxer valor. Só UMA vez por abertura.
+      const p = previaRef.current;
+      if (p && !previaAplicada.current) {
+        previaAplicada.current = true;
+        if (p.cliente_id) {
+          setForm((f) => ({ ...f, cliente_id: p.cliente_id as string }));
+        }
+        if (p.produto_id) {
+          const produto = (produtosData || []).find((x) => x.id === p.produto_id);
+          const valor = p.valor_unitario ?? produto?.preco ?? 0;
+          setItens([
+            {
+              produto_id: p.produto_id,
+              quantidade: 1,
+              valor_unitario: valor,
+              valor_total: valor,
+            },
+          ]);
+        }
+      }
+
       setCarregandoDados(false);
     };
 
@@ -195,7 +275,7 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
         return;
       }
 
-      setOpen(false);
+      fechar();
       setForm({
         cliente_id: "",
         data_venda: new Date().toISOString().split("T")[0],
@@ -217,17 +297,19 @@ export function ModalNovaVenda({ onSuccess }: ModalNovaVendaProps) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button>
-          <Plus className="h-4 w-4 mr-2" />
-          Nova Venda
-        </Button>
-      </DialogTrigger>
+      {!semGatilho && (
+        <DialogTrigger asChild>
+          <Button>
+            <Plus className="h-4 w-4 mr-2" />
+            Nova Venda
+          </Button>
+        </DialogTrigger>
+      )}
       <DialogContent className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Nova Venda</DialogTitle>
+          <DialogTitle>{titulo || "Nova Venda"}</DialogTitle>
           <DialogDescription>
-            Cadastre uma nova venda para o cliente selecionado.
+            {descricao || "Cadastre uma nova venda para o cliente selecionado."}
           </DialogDescription>
         </DialogHeader>
 
