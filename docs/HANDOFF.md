@@ -6,6 +6,37 @@
 
 <!-- ==================== BLOCO MAIS NOVO EM CIMA ==================== -->
 
+**01/12/2026 — MÓDULO VENDAS ATIVO + ACESSO PELO ATENDIMENTO (commits `508d592`, `769ac6c`)**
+
+- **VENDAS deixou de ser esboço:** item no menu, tabela `vendas`/`venda_itens`
+  com a **migration107 aplicada** (colunas `canal_id, numero_pedido,
+  valor_desconto, valor_frete, valor_final, forma_pagamento, prazo_pagamento`;
+  `venda_itens` renomeou `preco_unitario`→`valor_unitario`, `subtotal`→`valor_total`).
+  POST recalcula `valor_final` no servidor e **desfaz a venda se os itens
+  falharem**. Dashboard e Potencial de Vendas **somam** o módulo (sem duplicar
+  o funil). Dois silos viraram um só.
+- **Modal Nova Venda no tema escuro:** o `Dialog` tinha `bg-white` FIXO →
+  rótulos brancos sobre branco. Corrigido em `components/ui/dialog.tsx`
+  (isso arruma **todos os modais** do sistema). Bug real corrigido: o total
+  somava linhas sem produto mas o POST enviava só as válidas.
+- **ATALHO "💰 Converter em Venda"** no rodapé do modal de oportunidade
+  (`/kanban`) — só aparece quando a oportunidade tem **cliente vinculado**.
+  Abre o `ModalNovaVenda` em modo controlado com cliente/produto/valor já
+  preenchidos (props `aberto`/`onFechar`/`previa`/`semGatilho`/`titulo`).
+- **TESTES:** `tsc`=0 · **141 arquivos / 1456 testes** · usabilidade
+  **vendas 15/15** + **atalho 7/7** em produção.
+- ⚠️ **SESSÃO DAS BATERIAS:** `sessao-stk.json` é limpo pelo pruner de 24h e
+  **todas as baterias param**. Regenerar com
+  `python3 tests/usabilidade/gerar_sessao_teste.py` (cria usuário temporário
+  cargo admin, loga pela tela, grava o cookie) e apagar com `--limpar`.
+  **Nunca imprimir senha/token.**
+- 🐛 **Lição da virada de mês:** `app/api/vendas/route.test.ts` tinha datas
+  fixas de novembro e a rota filtra o mês corrente — em 01/12 (00:28 UTC,
+  no meio da sessão) 3 testes verdes passaram a falhar. Corrigido com
+  `noMes(dia)`: **teste com filtro de período precisa de data relativa.**
+- **Fora do escopo, reportado:** `/produtos` e `app/api/promocoes` usam
+  `preco_venda`/`codigo_erp`, colunas que **não existem** → 400 (bug pré-existente).
+
 **25/11/2026 (tarde) — FASE 2 DA USINA NO AR (captação + gatilho + visita técnica)**
 
 - **Landing pública `/usina`** ("quanto posso economizar"): estimativa ao vivo com
