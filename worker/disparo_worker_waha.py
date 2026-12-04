@@ -47,6 +47,11 @@ AGENDADOR_POLL_SECONDS = float(os.environ.get("DISPARO_AGENDADOR_POLL", "60"))
 # ficar batendo no WAHA a cada minuto (60s seriam 1440 req/dia).
 # Quem quiser mais aperto passa DISPARO_MONITOR_SESSOES=300 no env.
 MONITOR_SESSOES_SEG = float(os.environ.get("DISPARO_MONITOR_SESSOES", "21600"))
+# O WhatsApp bane a CONTA (TemporaryBan, codigo 101: "muitas mensagens
+# para quem nao tem voce na agenda") por volta de 50 mensagens frias —
+# e a sessao vai para FAILED. Cortamos ANTES disso: o ban nao resolve
+# escaneando QR, so esperando o prazo.
+LIMITE_SESSAO = int(os.environ.get("DISPARO_LIMITE_SESSAO", "45"))
 # Padrão 1 = dry-run (só imprime). Na Fase 0 os handlers são somente-leitura;
 # nas Fases 1/2 cada handler ganha o próprio corte de segurança.
 AGENDADOR_DRY_RUN = os.environ.get("AGENDADOR_DRY_RUN", "1").strip().lower() not in ("0", "false", "no")
@@ -326,6 +331,20 @@ def enviar_passo(endpoint: str, payload: dict, chat_id: str, enviar=None):
     return status, body, chat_id
 
 
+def sessao_morta(body) -> bool:
+    """O WAHA devolve isto quando a sessao saiu de WORKING DURANTE o envio.
+
+    Caso real (02/12): STK-2, STK-3 e STK-ADM bateram no limite do
+    WhatsApp e o worker seguiu tentando todos os restantes (12/42/56
+    falhas seguidas) — tentar com a sessao morta so gasta tempo.
+    """
+    if not isinstance(body, dict):
+        return False
+    if str(body.get("status", "")).upper() in ("FAILED", "STOPPED"):
+        return True
+    return "Session status is not as expected" in str(body.get("error", ""))
+
+
 def substituir_variaveis(texto: str, nome: str, telefone: str) -> str:
     """Substitui {{nome}} e {{telefone}} ({{promocao}} já vem resolvido do frontend)."""
     if not texto:
@@ -521,6 +540,16 @@ def processar_campanha(campaign: dict) -> None:
                              status="failed", error_log=motivo)
         return
 
+    # Já passou do limite em lote anterior? Não avança mais (o ban do
+    # WhatsApp não resolve escaneando QR, só esperando o prazo).
+    if LIMITE_SESSAO > 0 and sent >= LIMITE_SESSAO:
+        motivo = (f"Limite de {LIMITE_SESSAO} mensagens por sessão já atingido "
+                  f"({sent} enviadas) — faça um novo lote mais tarde.")
+        print(f"[Worker] LIMITE: {motivo}", file=sys.stderr)
+        atualizar_contadores(cid, sent, failed,
+                             status="paused", error_log=motivo)
+        return
+
     print(f"[Worker] Campanha '{campaign.get('name')}' sessão={session} "
           f"contatos={len(numbers)} offset={start} passos={len(passos)}")
 
@@ -566,6 +595,7 @@ def processar_campanha(campaign: dict) -> None:
             continue
         chat_id = chat_resolvido
         ok_all = True
+        sessao_caiu = False
         for passo in passos:
             endpoint, payload = passo_payload(passo, chat_id, session, nome, telefone)
             chat_anterior = chat_id
@@ -583,6 +613,7 @@ def processar_campanha(campaign: dict) -> None:
             registrar_log(cid, telefone, passo.get("index", 0), passo["type"], ok, detail)
             if not ok:
                 print(f"[Worker] ERRO {endpoint} {chat_id}: {body}", file=sys.stderr)
+                sessao_caiu = sessao_morta(body)
                 break
             if passo is not passos[-1]:
                 time.sleep(intervalo_passos)
@@ -593,6 +624,33 @@ def processar_campanha(campaign: dict) -> None:
             failed += 1
         atualizar_contadores(cid, sent, failed)
         print(f"[Worker] {idx + 1}/{len(numbers)} {telefone} -> {'ok' if ok_all else 'falhou'}")
+
+        # ── Sessão caiu no meio: para TUDO e avisa na hora ─────────────
+        # (02/12:3 sessões caíram assim e o worker seguiu tentando o resto)
+        if sessao_caiu:
+            motivo = (f"Sessão {session} caiu DURANTE o envio — parada em "
+                      f"{sent} enviadas. Escaneie o QR e retome a campanha.")
+            atualizar_contadores(cid, sent, failed,
+                                 status="paused", error_log=motivo)
+            print(f"[Worker] BLOQUEADO: {motivo}", file=sys.stderr)
+            try:
+                enviar_telegram(
+                    f"🛑 {campaign.get('name')}: sessão {session} caiu durante o envio "
+                    f"({sent} enviadas). Campanha pausada — escaneie o QR Code."
+                )
+            except Exception:
+                pass
+            return
+
+        # ── Limite da sessão: corta ANTES do gatilho do ban ────────────
+        if LIMITE_SESSAO > 0 and sent >= LIMITE_SESSAO:
+            motivo = (f"Limite de {LIMITE_SESSAO} mensagens por sessão atingido "
+                      f"(o WhatsApp bane por volta de 50 para números frios). "
+                      f"Campanha pausada — faça um novo lote mais tarde.")
+            atualizar_contadores(cid, sent, failed,
+                                 status="paused", error_log=motivo)
+            print(f"[Worker] LIMITE: {motivo}", file=sys.stderr)
+            return
 
         if idx < len(numbers) - 1:
             time.sleep(intervalo)

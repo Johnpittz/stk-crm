@@ -37,6 +37,27 @@
 - **Fora do escopo, reportado:** `/produtos` e `app/api/promocoes` usam
   `preco_venda`/`codigo_erp`, colunas que **não existem** → 400 (bug pré-existente).
 
+**03/12/2026 — CAUSA RAIZ DAS QUEDAS: BAN DO WHATSAPP + CORTE AUTOMÁTICO**
+
+- **Causa raiz identificada (documentação oficial do WAHA):** as sessões
+  viram `FAILED` por **`TemporaryBan` código 101** — *"muitas mensagens
+  para quem não tem você na agenda"*. O WhatsApp derruba a **conta**
+  (afeta o celular também) e **não resolve escanear QR durante o ban**.
+- **Prova nos dados:** STK-2, STK-3 e STK-ADM pararam em **exatamente 49
+  enviadas**; a STK-1 escapou sempre (58, 67, 55, 75, 68). Config idêntica,
+  números distintos → o que diferencia é a conta.
+- **Distinção importante:** `Reachout Timelock` (463) e `Message Capping`
+  (475) **não derrubam** — a sessão fica `WORKING` e reseta sozinho.
+  Só o `TemporaryBan` leva a `FAILED`.
+- **3 correções TDD (7 testes novos):**
+  1. `sessao_morta(body)` — detecta a queda **durante** o envio e para
+     tudo na hora (antes: continuava tentando, gerando 12/42/56 falhas
+     seguidas). Aviso no Telegram **na hora**, sem esperar o monitor.
+  2. `LIMITE_SESSAO=45` (`DISPARO_LIMITE_SESSAO`) — corta **antes** do
+     gatilho (~50). Checagem no início **e** após cada envio. `0` desliga.
+  3. `status="paused"` + `error_log` explicando o motivo.
+- **Gates:** **183 unittest do worker** · worker publicado e reiniciado.
+
 **01/12/2026 (noite) — DISPARO: SESSÕES MORTAS DETECTADAS + ALERTA NO TELEGRAM (`0f8093d`)**
 
 - **Diagnóstico (45 campanhas):** STK-1 = **72%** de sucesso; STK-ADM

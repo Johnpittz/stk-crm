@@ -179,6 +179,154 @@ class TestJanela(unittest.TestCase):
             self.assertEqual(h, 24.0)
 
 
+class TestSessaoCaiuDuranteOEnvio(unittest.TestCase):
+    """João (03/12): 3 sessões caíram no MEIO da campanha e o worker
+    continuou tentando todos os restantes (12/42/56 falhas seguidas).
+    Agora ele para na hora e avisa."""
+
+    def _campanha(self):
+        return {
+            "id": "c-cai", "name": "Teste", "instancia": "STK-3",
+            "numbers": ["62999990000", "62999990001", "62999990002"],
+            "fluxo_mensagens": [{"type": "text", "content": "Oi"}],
+        }
+
+    _MORTO = {
+        "error": "Session status is not as expected. Try again later",
+        "session": "STK-3", "status": "FAILED", "expected": ["WORKING"],
+    }
+
+    def test_para_na_hora_quando_a_sessao_ca(self):
+        """1a ok, 2a devolve sessao morta -> a 3a NUNCA e tentada."""
+        enviadas = []
+
+        def fake_passo(endpoint, payload, chat_id):
+            n = payload["chatId"]
+            enviadas.append(n)
+            if len(enviadas) == 1:
+                return 200, {"id": "m1"}, chat_id
+            return 400, dict(self._MORTO), chat_id
+
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "resolver_contato", side_effect=[("5562999990000@c.us", None), ("5562999990001@c.us", None), ("5562999990002@c.us", None)]), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores"), \
+             mock.patch.object(w, "enviar_passo", side_effect=fake_passo):
+            w.processar_campanha(self._campanha())
+
+        self.assertEqual(len(enviadas), 2, "parou no 2o (sessao morta), nao foi na 3a")
+
+    def test_marcaca_campanha_com_o_motivo(self):
+        """A campanha fica paused e com error_log explicando o motivo."""
+        def fake_passo(endpoint, payload, chat_id):
+            if payload["chatId"].endswith("0000@c.us"):
+                return 200, {"id": "m1"}, chat_id
+            return 400, dict(self._MORTO), chat_id
+
+        visto = {}
+        def fake_contadores(cid, sent, failed, **kw):
+            visto.update({"sent": sent, "failed": failed, **kw})
+
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "resolver_contato", side_effect=[("5562999990000@c.us", None), ("5562999990001@c.us", None), ("5562999990002@c.us", None)]), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores", side_effect=fake_contadores), \
+             mock.patch.object(w, "enviar_passo", side_effect=fake_passo):
+            w.processar_campanha(self._campanha())
+
+        self.assertEqual(visto.get("status"), "paused")
+        self.assertIn("sess", str(visto.get("error_log", "")).lower())
+
+    def test_avisa_no_telegram_na_queda(self):
+        """A queda vira alerta AGORA, sem esperar o monitor de 6h."""
+        def fake_passo(endpoint, payload, chat_id):
+            if payload["chatId"].endswith("0000@c.us"):
+                return 200, {"id": "m1"}, chat_id
+            return 400, dict(self._MORTO), chat_id
+
+        avisos = []
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "resolver_contato", side_effect=[("5562999990000@c.us", None), ("5562999990001@c.us", None), ("5562999990002@c.us", None)]), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores"), \
+             mock.patch.object(w, "enviar_passo", side_effect=fake_passo), \
+             mock.patch.object(w, "enviar_telegram", side_effect=lambda m: avisos.append(m) or True):
+            w.processar_campanha(self._campanha())
+
+        self.assertEqual(len(avisos), 1, "exatamente 1 alerta, nao varios")
+        self.assertIn("STK-3", avisos[0])
+
+    def test_sessao_saudavel_nao_avisar(self):
+        """Envio normal nao gera alerta nenhum."""
+        avisos = []
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "resolver_contato", side_effect=[("5562999990000@c.us", None), ("5562999990001@c.us", None), ("5562999990002@c.us", None)]), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores"), \
+             mock.patch.object(w, "enviar_passo", return_value=(200, {"id": "m"}, "5562999990000@c.us")), \
+             mock.patch.object(w, "enviar_telegram", side_effect=lambda m: avisos.append(m) or True):
+            w.processar_campanha(self._campanha())
+
+        self.assertEqual(avisos, [])
+
+
+class TestLimitePorSessao(unittest.TestCase):
+    """João (03/12): o WhatsApp bane a conta por volta de 50 mensagens
+    para numeros frios (TemporaryBan codigo 101). Cortar ANTES."""
+
+    def _campanha(self, numeros):
+        return {
+            "id": "c-lim", "name": "Teste", "instancia": "STK-1",
+            "numbers": numeros,
+            "fluxo_mensagens": [{"type": "text", "content": "Oi"}],
+        }
+
+    def test_para_no_limite_e_nao_tenta_o_proximo(self):
+        """Com limite 2, envia 2 e para — a 3a numero nem e tocado."""
+        tentativas = []
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "resolver_contato", side_effect=[("5562999990000@c.us", None), ("5562999990001@c.us", None), ("5562999990002@c.us", None)]), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores"), \
+             mock.patch.object(w, "enviar_passo",
+                               side_effect=lambda e, p, c: (tentativas.append(p["chatId"]), (200, {"id": "m"}, c))[1]), \
+             mock.patch.object(w, "LIMITE_SESSAO", 2):
+            w.processar_campanha(self._campanha(["62999990000", "62999990001", "62999990002", "62999990003"]))
+
+        self.assertEqual(len(tentativas), 2, "cortou no limite, nao foi ate o fim")
+
+    def test_limite_zerado_ou_negativo_desliga_o_corte(self):
+        """0 = sem limite (para quem quiser mandar tudo mesmo assim)."""
+        tentativas = []
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "resolver_contato", side_effect=[("5562999990000@c.us", None), ("5562999990001@c.us", None), ("5562999990002@c.us", None)]), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores"), \
+             mock.patch.object(w, "enviar_passo",
+                               side_effect=lambda e, p, c: (tentativas.append(p["chatId"]), (200, {"id": "m"}, c))[1]), \
+             mock.patch.object(w, "LIMITE_SESSAO", 0):
+            w.processar_campanha(self._campanha(["62999990000", "62999990001", "62999990002"]))
+
+        self.assertEqual(len(tentativas), 3)
+
+    def test_deixa_um_espaco_antes_do_limite_do_whatsapp(self):
+        """O corte e configuravel — default abaixo do gatilho do ban."""
+        import disparo_worker_waha as mod
+        self.assertLessEqual(w.LIMITE_SESSAO, 50, "default tem que ficar ABAIXO do gatilho (50)")
+
+
 if __name__ == "__main__":
     unittest.main()
 

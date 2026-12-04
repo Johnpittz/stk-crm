@@ -2,6 +2,28 @@
 
 ---
 
+## 2026-12-03 — CAUSA RAIZ DAS QUEDAS + CORTE AUTOMÁTICO (limite de sessão)
+
+**Pediu:** "3 números caíram, porque?" e "preparar o sistema para essa descoberta".
+
+**Causa raiz (doc oficial do WAHA):** `TemporaryBan` código **101** —
+"muitas mensagens para quem não tem você na agenda". O WhatsApp derruba a
+**conta** (não a sessão) e **QR não resolve durante o ban**.
+
+**Prova:** STK-2/3/ADM pararam em **exatamente 49**; STK-1 sempre escapa
+(58/67/55/75/68). Config idêntica → o que diferencia é a conta.
+
+**Distinguir (importante):** `Reachout Timelock` (463) e `Message Capping`
+(475) **não derrubam** — sessão fica `WORKING` e reseta sozinho.
+
+**O que mudou (TDD,7 testes novos):**
+- `sessao_morta(body)` → para **durante** o envio + alerta Telegram na hora
+- `LIMITE_SESSAO=45` (`DISPARO_LIMITE_SESSAO`) → corta antes do gatilho
+  (~50); `0` desliga; checagem no início e após cada envio
+- campanha pausa com `error_log` explicando
+
+**Gates:** `tsc`=0 · 1456 vitest · **183 unittest do worker** · publicado.
+
 ## 2026-12-01 (noite) — DISPARO: sessão morta detectada antes + alerta no Telegram (`0f8093d`)
 
 **Pediu:** "eles todos caíram, mas porque? Isso tá acontecendo com muita frequência".
