@@ -68,6 +68,21 @@ interface ContatoPlanilha {
 }
 
 /**
+ * O botão 🔄 de reenviar: só quando há quem reenviar e o disparo já
+ * parou (nunca durante o envio — daria para duplicar as mensagens).
+ *
+ * `paused` entrou aqui em 03/12: é o status que o corte automático
+ * (`LIMITE_SESSAO`) e a pausa por sessão caída passaram a usar — sem ele
+ * o botão sumia exatamente para as campanhas que mais precisam dele.
+ */
+export function podeReenviar(disparo: { status?: string; failed?: number }): boolean {
+  const parado = ["completed", "failed", "cancelled", "paused"].includes(
+    disparo.status || ""
+  );
+  return parado && (disparo.failed || 0) > 0;
+}
+
+/**
  * ITEM 2 (16/10) — conteúdo do menu Disparo e da rota /marketing/campanhas.
  */
 export function CampanhasConteudo({
@@ -1687,7 +1702,7 @@ export function CampanhasConteudo({
                                           <FileText className="h-4 w-4" />
                                         </Button>
                                       )}
-                                      {(disparo.status === 'completed' || disparo.status === 'failed' || disparo.status === 'cancelled') && (disparo.failed || 0) > 0 && (
+                                      {podeReenviar(disparo) && (
                                         <Button
                                           size="sm"
                                           variant="ghost"
