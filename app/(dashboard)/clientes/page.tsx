@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { nomeExibicaoCliente } from "@/lib/atendimentos/nome-exibicao";
+import { buscarTodosClientes } from "@/lib/clientes/buscar-todos";
 import {
   Users,
   Search,
@@ -98,10 +99,20 @@ export default function ClientesPage() {
   const carregarClientes = useCallback(async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from("v_unified_clientes")
-        .select("*")
-        .order("nome");
+      // 05/12 — busca em blocos: a query original era
+      // `.select("*").order("nome")` SEM limite, e o Supabase corta no
+      // `max-rows` padrão (1000). A lista passou a mostrar 1000 de 1065
+      // clientes e não havia botão nem scroll que resolvesse — quem
+      // vinha depois de "Mateus..." na ordem alfabética era invisível.
+      let data: any[] | null = null;
+      let error: { message: string } | null = null;
+      try {
+        data = await buscarTodosClientes(
+          supabase.from("v_unified_clientes") as any
+        );
+      } catch (e) {
+        error = { message: (e as Error).message };
+      }
 
       if (error) {
         console.error("Erro ao carregar clientes:", error.message);

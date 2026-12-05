@@ -94,6 +94,8 @@ function criarCenario(): CenarioFake {
       filtros: [] as Array<{ tipo: string; campo: string; valor: any }>,
       ordem: null as null | { campo: string; asc: boolean },
       limite: null as number | null,
+      /** `.range(de, ate)` — inclusivo nos dois lados, como o PostgREST. */
+      intervalo: null as { de: number; ate: number } | null,
       cols: null as string | null,
       contar: false,
       mutacao: null as null | {
@@ -280,6 +282,9 @@ function criarCenario(): CenarioFake {
         );
       }
       if (est.limite != null) ordenadas = ordenadas.slice(0, est.limite);
+      if (est.intervalo) {
+        ordenadas = ordenadas.slice(est.intervalo.de, est.intervalo.ate + 1);
+      }
       return ordenadas.map(copia);
     };
 
@@ -321,6 +326,11 @@ function criarCenario(): CenarioFake {
       },
       limit: (n: number) => {
         est.limite = n;
+        return b;
+      },
+      /** Busca em blocos (`lib/clientes/buscar-todos`) usa `.range()`. */
+      range: (de: number, ate: number) => {
+        est.intervalo = { de, ate };
         return b;
       },
       insert: (payload: Registro) => {
