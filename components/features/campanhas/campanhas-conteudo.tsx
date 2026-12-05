@@ -83,6 +83,26 @@ export function podeReenviar(disparo: { status?: string; failed?: number }): boo
 }
 
 /**
+ * Aviso do novo disparo: dizer QUAL campo obrigatório falta.
+ *
+ * Antes era "Preencha todos os campos obrigatórios" — quem preenche o
+ * nome e a meta primeiro não percebia que pulou o WhatsApp, que agora é
+ * o primeiro campo do formulário (04/12).
+ */
+export function campoObrigatorioFaltando(disparo: {
+  nome?: string;
+  instanceName?: string;
+}): string | null {
+  if (!(disparo.instanceName || "").trim()) {
+    return "Selecione o WhatsApp que fará o disparo";
+  }
+  if (!(disparo.nome || "").trim()) {
+    return "Dê um nome ao disparo";
+  }
+  return null;
+}
+
+/**
  * ITEM 2 (16/10) — conteúdo do menu Disparo e da rota /marketing/campanhas.
  */
 export function CampanhasConteudo({
@@ -603,7 +623,14 @@ export function CampanhasConteudo({
       }
       if (campanhaAtiva) setCampanhaSelecionada(campanhaAtiva);
     }
-    if (!novoDisparo.nome || !novoDisparo.instanceName || !campanhaAtiva) {
+    // 04/12 — aviso aponta o campo que falta (antes: genérico, e o
+    // WhatsApp — primeiro do formulário — passava despercebido).
+    const falta = campoObrigatorioFaltando(novoDisparo);
+    if (falta) {
+      toast.error(falta);
+      return;
+    }
+    if (!campanhaAtiva) {
       toast.error("Preencha todos os campos obrigatórios");
       return;
     }
@@ -1011,32 +1038,37 @@ export function CampanhasConteudo({
 
             <div className="space-y-4 mt-4">
               {/* CAMPOS COMUNS */}
+              {/* 04/12 — pedido do João: o WhatsApp vem PRIMEIRO. As pessoas
+                  preenchem o que aparece primeiro e o campo de sessão estava
+                  em terceiro, dividindo linha com Promoção — aí faltava o
+                  WhatsApp e o aviso era genérico ("Preencha todos os campos
+                  obrigatórios"), sem dizer qual. */}
+              <div>
+                <Label className="text-gray-300">Selecionar WhatsApp *</Label>
+                <Select value={novoDisparo.instanceName} onValueChange={(v) => setNovoDisparo({...novoDisparo, instanceName: v})}>
+                  <SelectTrigger className="bg-gray-700 border-gray-600 text-white"><SelectValue placeholder="Escolha de qual número será o disparo..." /></SelectTrigger>
+                  <SelectContent className="bg-gray-700 border-gray-600">
+                    {instances.map((instance) => (
+                      <SelectItem key={instance.name} value={instance.name}>{instance.name} ({instance.number})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <div>
                 <Label className="text-gray-300">Nome do Disparo *</Label>
                 <Input value={novoDisparo.nome} onChange={(e) => setNovoDisparo({...novoDisparo, nome: e.target.value})} placeholder="Ex: Envio 1 - Clientes Ativos" className="bg-gray-700 border-gray-600 text-white" />
               </div>
-              <div>
-                <Label className="text-gray-300">Meta de Mensagens</Label>
-                <Input
-                  type="number"
-                  min={0}
-                  value={novoDisparo.meta || ''}
-                  onChange={(e) => setNovoDisparo({...novoDisparo, meta: parseInt(e.target.value) || 0})}
-                  placeholder="Ex: 100"
-                  className="bg-gray-700 border-gray-600 text-white"
-                />
-              </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <Label className="text-gray-300">Instância WhatsApp *</Label>
-                  <Select value={novoDisparo.instanceName} onValueChange={(v) => setNovoDisparo({...novoDisparo, instanceName: v})}>
-                    <SelectTrigger className="bg-gray-700 border-gray-600 text-white"><SelectValue placeholder="Selecione..." /></SelectTrigger>
-                    <SelectContent className="bg-gray-700 border-gray-600">
-                      {instances.map((instance) => (
-                        <SelectItem key={instance.name} value={instance.name}>{instance.name} ({instance.number})</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Label className="text-gray-300">Meta de Mensagens</Label>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={novoDisparo.meta || ''}
+                    onChange={(e) => setNovoDisparo({...novoDisparo, meta: parseInt(e.target.value) || 0})}
+                    placeholder="Ex: 100"
+                    className="bg-gray-700 border-gray-600 text-white"
+                  />
                 </div>
                 <div>
                   <Label className="text-gray-300">Promoção (Opcional)</Label>
