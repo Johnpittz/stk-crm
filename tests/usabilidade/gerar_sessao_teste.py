@@ -108,6 +108,17 @@ def criar() -> int:
             },
         )
         uid = dados["id"]
+    else:
+        # Usuário de execução anterior: a `senha` de agora é NOVA e não
+        # vale para ele — sem redefinir, o login falha com 400 e todo
+        # teste de usabilidade morre em "cookie não apareceu".
+        api(
+            url,
+            chave,
+            "PUT",
+            f"/auth/v1/admin/users/{uid}",
+            {"password": senha, "email_confirm": True},
+        )
 
     # profile com cargo admin (vê vendas, atendimento e relatórios)
     try:
