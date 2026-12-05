@@ -2,6 +2,44 @@
 
 ---
 
+## 2026-12-05 — Baterias de usabilidade reexecutadas (2 achados reais)
+
+| Bateria | Resultado |
+|---|---|
+| `teste_usabilidade_vendas` | **15/15 PASS** |
+| `teste_usabilidade_atalho_venda` | **7/7 PASS** |
+| `teste_usabilidade_atendimento` | **14/14 PASS** |
+| `teste_usabilidade_clientes` | **14/14 PASS** |
+| `teste_usabilidade_disparo` | **8/8 PASS** |
+| `teste_usabilidade` (geral) | 12/15 (T4/T5/T9 pendentes) |
+
+**Bug real corrigido (`9e63ee8`):** `/clientes` mostrava **1000 de 1065** — a
+query era `.select("*").order("nome")` **sem `.limit()`** e o Supabase corta no
+`max-rows` padrão. Quem vinha depois de "Mateus..." na ordem alfabética não
+aparecia, sem botão de carregar mais (**65 clientes invisíveis**). Novo
+`lib/clientes/buscar-todos.ts` busca em blocos de 1000 via `.range()` + teste
+(4 casos). Confirmação: bateria de clientes 10/14 → **14/14** e a lista lista
+**1065**.
+
+**Não era bug do sistema (era meu):** o `teste_usabilidade_atalho_venda` falhava
+porque **eu não passei a env `STK_COOKIE`** — sem ela o `COOKIE_NOME` fica vazio,
+o teste não injeta o login e cai na tela de login **sem avisar**. Comando certo:
+`STK_BASE_URL=... STK_COOKIE="sb-nizreygwaqqojwrorpqo-auth-token" python3 ...`
+
+**Testes desatualizados corrigidos (`745d391`):**
+- `teste_usabilidade_disparo` — havia **7 `[role=tabpanel]`** no DOM (Radix
+  mantém todos) e o teste lia o conjunto → `strict mode violation`. Agora pega o
+  painel visível com conteúdo.
+- Mesmo teste, item 8: o **"Disparo" não está no perfil `crm`** da sidebar — a
+  decisão F0.3 moveu a tela para o perfil **MARKETING** (`navItemsPorPerfil`).
+  O teste agora troca de perfil pelo seletor. Armadilha: **clicar duas vezes no
+  seletor fecha o dropdown** (o clique alterna).
+
+**Pendente (não é regressão):** `teste_usabilidade.py` T4/T5/T9 — os textos
+"Externo" e "Escolha o vendedor" já não existem em `/clientes/novo` (hoje: 3
+comboboxes — Pessoa Jurídica, UF, Prospect). Nenhum commit recente toca nessas
+telas; é teste antigo a atualizar.
+
 ## 2026-12-03 — CAUSA RAIZ DAS QUEDAS + CORTE AUTOMÁTICO (limite de sessão)
 
 **Pediu:** "3 números caíram, porque?" e "preparar o sistema para essa descoberta".
