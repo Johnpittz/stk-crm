@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sys
 import urllib.parse
 
@@ -133,11 +134,23 @@ def main() -> int:
 
         tentar("3 clique em 'Disparos' abre histórico e Novo Disparo", disparos)
 
+        # 05/12 — há 7 [role=tabpanel] no DOM (Radix mantém todos);
+        # pegar o conjunto dava "strict mode violation". Levamos o que
+        # está visível e com conteúdo.
+        def painel_ativo():
+            for p in page.locator('[role="tabpanel"]').all():
+                try:
+                    if p.is_visible() and (p.inner_text() or "").strip():
+                        return p
+                except Exception:  # noqa: BLE001
+                    continue
+            return page.locator('[role="tabpanel"]').last
+
         # ------------------------------------------------------------- 4
         def relatorios():
             page.get_by_role("tab", name="Relatórios").click()
             page.wait_for_timeout(900)
-            corpo = page.locator('[role="tabpanel"]').inner_text()
+            corpo = painel_ativo().inner_text()
             assert len(corpo.strip()) > 40, f"relatório vazio: {corpo[:80]!r}"
             return f"{len(corpo.strip())} caracteres de relatório"
 
@@ -147,7 +160,7 @@ def main() -> int:
         def configs():
             page.get_by_role("tab", name="Configurações").click()
             page.wait_for_timeout(1500)
-            corpo = page.locator('[role="tabpanel"]').inner_text()
+            corpo = painel_ativo().inner_text()
             assert "WhatsApp" in corpo or "sess" in corpo.lower(), (
                 f"painel de sessões não renderizou: {corpo[:120]!r}"
             )
@@ -178,9 +191,31 @@ def main() -> int:
 
         # ------------------------------------------------------------- 8
         def sidebar():
-            item = page.get_by_role("link", name="Disparo").first
-            assert item.is_visible(), "item 'Disparo' sumiu do menu"
-            return "menu lateral intacto"
+            # 05/12 — o menu é POR PERFIL (navItemsPorPerfil): no perfil
+            # crm o "Disparo" não existe, porque a decisão F0.3 moveu a
+            # tela para o MARKETING. Então o teste troca de perfil antes
+            # de procurar — senão o item "some" sem ser bug nenhum.
+            item = page.get_by_role("link", name="Disparo")
+            if item.count() == 0 or not item.first.is_visible():
+                # Abre o dropdown "Trocar perfil" (nunca re-clicar no
+                # seletor depois de abrir: o clique alterna e fecha).
+                aberto = lambda: page.get_by_text("Trocar perfil").count() > 0
+                if not aberto():
+                    seletor = page.get_by_role("button").filter(
+                        has_text=re.compile(r"^(CRM|Marketing|Pós-Vendas|Admin)$")
+                    )
+                    assert seletor.count(), "não achei o seletor de perfil"
+                    seletor.first.click()
+                    page.wait_for_timeout(600)
+                assert aberto(), "dropdown de perfil não abriu"
+                alvo = page.get_by_role("button").filter(has_text="Marketing")
+                assert alvo.count(), "perfil Marketing não apareceu no seletor"
+                alvo.first.click()
+                page.wait_for_timeout(1500)
+                item = page.get_by_role("link", name="Disparo")
+            assert item.count() > 0, "item 'Disparo' sumiu do menu (perfil marketing)"
+            assert item.first.is_visible(), "item 'Disparo' existe mas não aparece"
+            return "Disparo no menu do perfil Marketing"
 
         tentar("8 sidebar continua com o item 'Disparo'", sidebar)
 
