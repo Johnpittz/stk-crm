@@ -24,13 +24,16 @@ import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BarChart3, Inbox, History, Settings } from "lucide-react";
 import { BulkSender } from "@/components/features/disparo/bulk-sender";
-import CampanhasConteudo from "../marketing/campanhas/page";
+import { CampanhasConteudo } from "@/components/features/campanhas/campanhas-conteudo";
 import RelatoriosConteudo from "../marketing/relatorios/page";
 import { ConfiguracoesDisparo } from "@/components/features/disparo/configuracoes-disparo";
 
 export default function DisparoPage() {
   // Seção aberta. `visao-geral` é a inicial: é a que o operador olha todo dia.
   const [aba, setAba] = useState<string>("visao-geral");
+  // RETOMAR RASCUNHO — id do rascunho que o Painel de Envios pediu para
+  // reabrir no diálogo de Novo Disparo (aba Disparos), já preenchido.
+  const [retomarId, setRetomarId] = useState<string | null>(null);
 
   return (
     <div className="space-y-6 pb-12">
@@ -65,7 +68,13 @@ export default function DisparoPage() {
         {/* 1. Visão Geral — só o Painel de Envios (form removido em 02/11). */}
         <TabsContent value="visao-geral" className="mt-6">
           <section aria-label="Painel de Envios">
-            <BulkSender apenasPainel />
+            <BulkSender
+            apenasPainel
+            onRetomarRascunho={(id) => {
+              setRetomarId(id);
+              setAba("disparos");
+            }}
+          />
           </section>
         </TabsContent>
 
@@ -77,7 +86,10 @@ export default function DisparoPage() {
             <h2 id="sec-campanhas" className="text-lg font-semibold text-white mb-3">
               Disparos
             </h2>
-            <CampanhasConteudo />
+            <CampanhasConteudo
+              rascunhoParaRetomarId={retomarId}
+              aoRetomarConsumido={() => setRetomarId(null)}
+            />
           </section>
         </TabsContent>
 

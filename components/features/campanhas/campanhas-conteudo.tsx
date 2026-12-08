@@ -12,11 +12,11 @@ import { mapearNumerosInstancias, numeroDeOrigem } from '@/lib/marketing/origem-
 import { contatosParaMassa, mesclarContatos } from '@/lib/leads/selecionar-leads';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw } from 'lucide-react';
+import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 // Bug 03/10: imagem do fluxo sobe pro Storage e a lista só recebe telefones
-import { prepararPassosDoFluxo, montarNumbers, extrairTelefones } from '@/lib/marketing/disparo-fluxo';
+import { prepararPassosDoFluxo, montarNumbers, extrairTelefones, limparBase64 } from '@/lib/marketing/disparo-fluxo';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import * as XLSX from 'xlsx';
 
@@ -159,6 +159,94 @@ export function campanhasParaRemarketing(campanhas: Campanha[]): Campanha[] {
   return (campanhas || []).filter((c) => c.id !== '__avulsos');
 }
 
+export interface PassoResumoRevisao {
+  tipo: 'texto' | 'imagem';
+  resumo: string;
+}
+
+export interface ResumoRevisao {
+  nome: string;
+  tipo: 'avulso' | 'massa' | 'remarketing';
+  tipoRotulo: string;
+  origem: string;
+  totalContatos: number;
+  campanha: string;
+  intervalo: number;
+  intervaloPassos: number;
+  delayInicial: number;
+  passos: PassoResumoRevisao[];
+  mensagemUnica: string | null;
+  imagemUnica: string | null;
+}
+
+const ROTULOS_TIPO_ENVIO: Record<ResumoRevisao['tipo'], string> = {
+  avulso: 'Avulso',
+  massa: 'Em Massa',
+  remarketing: 'Remarketing',
+};
+
+/**
+ * FASE 2 (08/12) — o resumo que o modal de revisão mostra antes de
+ * confirmar (estilo Meta Ads): tudo que o usuário configurou, num só
+ * lugar, para conferir antes do disparo começar de fato. Puro e testado
+ * — a UI só renderiza o que esta função devolve.
+ */
+export function montarResumoRevisao(dados: {
+  nome: string;
+  tipoEnvio: 'avulso' | 'massa' | 'remarketing';
+  instanceName: string;
+  mapaNumeros: Record<string, string>;
+  telefoneAvulso: string;
+  contatosImportados: Array<{ nome?: string; telefone?: string }>;
+  publicoRemarketing: { contatos?: any[] } | null;
+  fluxoSteps: Array<{ type: 'text' | 'image'; content?: string; name?: string }>;
+  mensagem: string;
+  disparoImage: { name?: string } | null;
+  intervalo: number;
+  intervaloPassos: number;
+  delayInicial: number;
+  campanhaNome?: string | null;
+}): ResumoRevisao {
+  const totalContatos =
+    dados.tipoEnvio === 'avulso'
+      ? extrairTelefones(dados.telefoneAvulso || '').length
+      : dados.tipoEnvio === 'massa'
+        ? (dados.contatosImportados || []).length
+        : (dados.publicoRemarketing?.contatos || []).length;
+  const origemNumero = numeroDeOrigem(dados.mapaNumeros || {}, dados.instanceName);
+  const origem = !(dados.instanceName || '').trim()
+    ? '—'
+    : origemNumero && origemNumero !== dados.instanceName.trim()
+      ? `${dados.instanceName.trim()} · ${origemNumero}`
+      : dados.instanceName.trim();
+  const passos: PassoResumoRevisao[] = (dados.fluxoSteps || []).map((step) =>
+    step.type === 'text'
+      ? {
+          tipo: 'texto' as const,
+          resumo: (() => {
+            const texto = (step.content || '').trim();
+            return texto.length > 80 ? `${texto.slice(0, 80)}…` : texto;
+          })(),
+        }
+      : { tipo: 'imagem' as const, resumo: step.name || 'Imagem' },
+  );
+  const temFluxo = passos.length > 0;
+  return {
+    nome: (dados.nome || '').trim(),
+    tipo: dados.tipoEnvio,
+    tipoRotulo: ROTULOS_TIPO_ENVIO[dados.tipoEnvio],
+    origem,
+    totalContatos,
+    campanha: (dados.campanhaNome || '').trim() || 'Sem campanha (avulso)',
+    intervalo: dados.intervalo || 5,
+    intervaloPassos: dados.intervaloPassos || 2,
+    delayInicial: dados.delayInicial || 0,
+    passos,
+    mensagemUnica: !temFluxo && (dados.mensagem || '').trim() ? (dados.mensagem || '').trim() : null,
+    imagemUnica: !temFluxo && dados.disparoImage?.name ? dados.disparoImage.name : null,
+  };
+}
+
 /**
  * FASE 1 (08/12) — Nova Tentativa: todos os disparos parados com falhas,
  * de todos os grupos, com o nome do grupo junto para dar contexto.
@@ -174,6 +262,160 @@ export function listarNovaTentativa(
     }
   }
   return out;
+}
+
+/**
+ * RETOMAR RASCUNHO — mapeia a linha completa de um `bulk_campaigns` salvo
+ * como rascunho para o estado do formulário de Novo Disparo, sem tocar no
+ * banco. É pura (testável): a busca da linha vive em `retomarRascunho`.
+ *
+ * - `tipo` inválido/ausente (rascunhos antigos) vira 'avulso';
+ * - `numbers` aceita objetos {nome, telefone} (montarNumbers) ou strings;
+ * - fluxo: passos de texto intactos; imagem com `url` é reaproveitada (o
+ *   `prepararPassosDoFluxo` não sobe de novo); imagem com base64 vira
+ *   preview data-URL;
+ * - sem fluxo e com `imagem_url`, a imagem única volta como preview da URL
+ *   (o upload só acontece de novo se o usuário trocar a imagem).
+ */
+export interface FormularioRetomado {
+  tipoEnvio: 'avulso' | 'massa' | 'remarketing';
+  novoDisparo: {
+    nome: string;
+    mensagem: string;
+    instanceName: string;
+    phone_from: string;
+    intervalo: number;
+    intervalo_passos: number;
+    delay_inicial: number;
+    promocao_id: string;
+    telefone_avulso: string;
+  };
+  fluxoSteps: Array<{
+    id: string;
+    type: 'text' | 'image';
+    content?: string;
+    base64?: string;
+    preview?: string;
+    mimetype?: string;
+    name?: string;
+    url?: string;
+  }>;
+  contatosImportados: Array<{ nome: string; telefone: string }>;
+  disparoImage: { base64: string; preview: string; mimetype: string; name: string } | null;
+  publicoRemarketing: {
+    contatos: Array<{ nome: string; telefone: string }>;
+    total: number;
+    janela_horas: number;
+    cortes?: any;
+    nao_rematar_dias: number;
+  } | null;
+  campanhaId: string | null;
+  imagemUrl: string | null;
+  rascunhoId: string;
+}
+
+function nomeArquivoDeUrl(url: string): string {
+  const base = String(url || '').split('?')[0].split('/').filter(Boolean).pop() || '';
+  try {
+    return decodeURIComponent(base) || 'Imagem';
+  } catch {
+    return base || 'Imagem';
+  }
+}
+
+export function mapearRascunhoParaFormulario(rascunho: any): FormularioRetomado {
+  const tipoBruto = rascunho?.tipo;
+  const tipoEnvio: 'avulso' | 'massa' | 'remarketing' =
+    tipoBruto === 'massa' || tipoBruto === 'remarketing' ? tipoBruto : 'avulso';
+  const numerosBrutos: any[] = Array.isArray(rascunho?.numbers) ? rascunho.numbers : [];
+  const contatos = numerosBrutos
+    .map((c: any) =>
+      typeof c === 'string'
+        ? { nome: '', telefone: c }
+        : { nome: c?.nome || '', telefone: String(c?.telefone || '') },
+    )
+    .filter((c) => c.telefone.trim() !== '');
+  const fluxoBruto = (() => {
+    const f = rascunho?.fluxo_mensagens;
+    if (Array.isArray(f)) return f;
+    if (typeof f === 'string') {
+      try {
+        const parsed = JSON.parse(f);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  })();
+  const fluxoSteps = fluxoBruto
+    .map((step: any, idx: number) => {
+      if (!step || typeof step !== 'object') return null;
+      if (step.type === 'text') {
+        return { id: `retomado-${idx}`, type: 'text' as const, content: step.content || '' };
+      }
+      if (step.type === 'image') {
+        if (step.url) {
+          return {
+            id: `retomado-${idx}`,
+            type: 'image' as const,
+            url: step.url,
+            preview: step.url,
+            mimetype: step.mimetype || '',
+            name: step.filename || step.name || nomeArquivoDeUrl(step.url),
+          };
+        }
+        if (step.base64) {
+          const base64Limpo = limparBase64(step.base64);
+          return {
+            id: `retomado-${idx}`,
+            type: 'image' as const,
+            base64: base64Limpo,
+            preview: `data:${step.mimetype || 'image/jpeg'};base64,${base64Limpo}`,
+            mimetype: step.mimetype || '',
+            name: step.filename || step.name || 'Imagem',
+          };
+        }
+        return null;
+      }
+      return null;
+    })
+    .filter(Boolean) as FormularioRetomado['fluxoSteps'];
+  const temFluxo = fluxoSteps.length > 0;
+  const imagemUrl: string | null = rascunho?.imagem_url || null;
+  return {
+    tipoEnvio,
+    novoDisparo: {
+      nome: rascunho?.name || '',
+      mensagem: rascunho?.message || rascunho?.mensagem || '',
+      instanceName: rascunho?.instancia || '',
+      phone_from: '',
+      intervalo: Number(rascunho?.intervalo) || 5,
+      intervalo_passos: Number(rascunho?.intervalo_passos) || 2,
+      delay_inicial: Number(rascunho?.delay_inicial) || 0,
+      promocao_id: rascunho?.promocao_id || '',
+      telefone_avulso: tipoEnvio === 'avulso' ? contatos.map((c) => c.telefone).join('\n') : '',
+    },
+    fluxoSteps,
+    contatosImportados: tipoEnvio === 'massa' ? contatos : [],
+    disparoImage:
+      !temFluxo && imagemUrl
+        ? { base64: '', preview: imagemUrl, mimetype: '', name: nomeArquivoDeUrl(imagemUrl) }
+        : null,
+    publicoRemarketing:
+      tipoEnvio === 'remarketing'
+        ? {
+            contatos,
+            total: contatos.length,
+            janela_horas: rascunho?.regra?.janela_horas ?? 24,
+            cortes: rascunho?.regra?.cortes,
+            nao_rematar_dias: rascunho?.regra?.nao_rematar_dias ?? 7,
+          }
+        : null,
+    campanhaId: rascunho?.campanha_id ?? null,
+    imagemUrl,
+    rascunhoId: String(rascunho?.id || ''),
+  };
 }
 
 /**
@@ -248,11 +490,18 @@ export function campoObrigatorioFaltando(disparo: {
 export function CampanhasConteudo({
   exibirSomenteCriar,
   aoFechar,
+  rascunhoParaRetomarId,
+  aoRetomarConsumido,
 }: {
   /** 'massa'/'remarketing' = renderiza SÓ o Criar Disparo já na aba (tela de Disparo) */
   exibirSomenteCriar?: 'massa' | 'remarketing' | null;
   /** botão Fechar do modo em tela (volta pro disparo avulso) */
   aoFechar?: () => void;
+  /** RETOMAR RASCUNHO — id do rascunho salvo a reabrir no diálogo de
+      Novo Disparo, já preenchido (vem do Painel de Envios, via page.tsx) */
+  rascunhoParaRetomarId?: string | null;
+  /** chamado quando o pedido de retomar foi consumido (achado ou não) */
+  aoRetomarConsumido?: () => void;
 } = {}) {
   const [campanhas, setCampanhas] = useState<Campanha[]>([]);
   const [loading, setLoading] = useState(true);
@@ -280,6 +529,14 @@ export function CampanhasConteudo({
   const [showRemarketingDialog, setShowRemarketingDialog] = useState(false);
   const [somenteRemarketing, setSomenteRemarketing] = useState(false);
   const [escolhendoCampanhaRemarketing, setEscolhendoCampanhaRemarketing] = useState(false);
+  // FASE 2 (08/12) — envio em um clique com revisão: `mostrarRevisao`
+  // troca o formulário pelo resumo (estilo Meta Ads) dentro do mesmo
+  // diálogo — "Voltar e revisar" só esconde o resumo, sem resetar nada.
+  const [mostrarRevisao, setMostrarRevisao] = useState(false);
+  // RETOMAR RASCUNHO — id da linha sendo editada (null = criando do zero)
+  // e a imagem única que ela já tinha (para não re-subir sem trocar).
+  const [rascunhoEmEdicaoId, setRascunhoEmEdicaoId] = useState<string | null>(null);
+  const [rascunhoImagemUrl, setRascunhoImagemUrl] = useState<string | null>(null);
   // 19/10 — na tela de Disparo o conteudo ja nasce na aba escolhida
   useEffect(() => {
     if (exibirSomenteCriar) setTipoEnvio(exibirSomenteCriar);
@@ -352,6 +609,7 @@ export function CampanhasConteudo({
     preview?: string;
     mimetype?: string;
     name?: string;
+    url?: string;
   }>>([]);
   
   // Imagem única (compatibilidade antiga)
@@ -766,7 +1024,79 @@ export function CampanhasConteudo({
     }
   };
 
-  const criarDisparo = async () => {
+  // FASE 2 (08/12) — a validação do formulário saiu do `criarDisparo`
+  // para o passo de revisão: o botão do rodapé valida e abre o resumo
+  // (abrirRevisao); só o confirmar cria de fato. Sem isso, a revisão
+  // criaria a campanha "Disparos Diretos" antes do usuário confirmar.
+  const validarFormularioDisparo = (): boolean => {
+    // 04/12 — aviso aponta o campo que falta (antes: genérico, e o
+    // WhatsApp — primeiro do formulário — passava despercebido).
+    const falta = campoObrigatorioFaltando(novoDisparo);
+    if (falta) {
+      toast.error(falta);
+      return false;
+    }
+
+    // Verificar se tem fluxo OU mensagem antiga
+    const temFluxo = fluxoSteps.length > 0;
+    const temMensagem = novoDisparo.mensagem.trim().length > 0;
+
+    if (!temFluxo && !temMensagem) {
+      toast.error("Adicione um fluxo de mensagens ou escreva uma mensagem");
+      return false;
+    }
+
+    // Validação por tipo de envio
+    if (tipoEnvio === 'avulso') {
+      // Vírgula, ponto-e-vírgula, tab, quebra de linha ou espaço entre números
+      // completos — o jeito que sai de uma planilha colada (ver extrairTelefones).
+      const numeros = extrairTelefones(novoDisparo.telefone_avulso);
+      if (numeros.length === 0) {
+        toast.error("Digite pelo menos um número de telefone válido");
+        return false;
+      }
+    }
+
+    if (tipoEnvio === 'massa' && contatosImportados.length === 0) {
+      toast.error("Faça upload de uma planilha com contatos");
+      return false;
+    }
+
+    if (tipoEnvio === 'remarketing') {
+      if (!publicoRemarketing) {
+        toast.error("Calcule o público de remarketing antes de criar");
+        return false;
+      }
+      if (publicoRemarketing.contatos.length === 0) {
+        toast.error("Ninguém está nessa condição agora (24h sem responder)");
+        return false;
+      }
+    }
+
+    // Validar passos do fluxo
+    if (temFluxo) {
+      for (const step of fluxoSteps) {
+        if (step.type === 'text' && (!step.content || step.content.trim() === '')) {
+          toast.error("Todos os passos de texto devem ter conteúdo");
+          return false;
+        }
+        if (step.type === 'image' && !step.base64 && !step.url) {
+          toast.error("Todos os passos de imagem devem ter uma imagem selecionada");
+          return false;
+        }
+      }
+    }
+
+    return true;
+  };
+
+  // FASE 2 (08/12) — o botão do rodapé do formulário ("Revisar e
+  // disparar"): valida e abre o resumo, sem criar nada ainda.
+  const abrirRevisao = () => {
+    if (validarFormularioDisparo()) setMostrarRevisao(true);
+  };
+
+  const criarDisparo = async (modo: 'enviar' | 'rascunho') => {
     // 19/10 — modo em-tela (Disparo): não há campanha de origem escolhida.
     // 02/11: vale para o diálogo "Novo Disparo" também — Usa/cria a
     // campanha "Disparos Diretos" pra criação nunca travar.
@@ -793,68 +1123,16 @@ export function CampanhasConteudo({
       }
       if (campanhaAtiva) setCampanhaSelecionada(campanhaAtiva);
     }
-    // 04/12 — aviso aponta o campo que falta (antes: genérico, e o
-    // WhatsApp — primeiro do formulário — passava despercebido).
-    const falta = campoObrigatorioFaltando(novoDisparo);
-    if (falta) {
-      toast.error(falta);
-      return;
-    }
     if (!campanhaAtiva) {
-      toast.error("Preencha todos os campos obrigatórios");
+      toast.error("Não foi possível preparar a campanha do disparo. Tente de novo.");
       return;
     }
 
-    // Verificar se tem fluxo OU mensagem antiga
+    // A validação já aconteceu no passo de revisão (abrirRevisao) — aqui
+    // só falta o temFluxo, que o resto do fluxo usa.
     const temFluxo = fluxoSteps.length > 0;
-    const temMensagem = novoDisparo.mensagem.trim().length > 0;
-    
-    if (!temFluxo && !temMensagem) {
-      toast.error("Adicione um fluxo de mensagens ou escreva uma mensagem");
-      return;
-    }
 
-    // Validação por tipo de envio
-    if (tipoEnvio === 'avulso') {
-      // Vírgula, ponto-e-vírgula, tab, quebra de linha ou espaço entre números
-      // completos — o jeito que sai de uma planilha colada (ver extrairTelefones).
-      const numeros = extrairTelefones(novoDisparo.telefone_avulso);
-      if (numeros.length === 0) {
-        toast.error("Digite pelo menos um número de telefone válido");
-        return;
-      }
-    }
-
-    if (tipoEnvio === 'massa' && contatosImportados.length === 0) {
-      toast.error("Faça upload de uma planilha com contatos");
-      return;
-    }
-
-    if (tipoEnvio === 'remarketing') {
-      if (!publicoRemarketing) {
-        toast.error("Calcule o público de remarketing antes de criar");
-        return;
-      }
-      if (publicoRemarketing.contatos.length === 0) {
-        toast.error("Ninguém está nessa condição agora (24h sem responder)");
-        return;
-      }
-    }
-
-    // Validar passos do fluxo
-    if (temFluxo) {
-      for (const step of fluxoSteps) {
-        if (step.type === 'text' && (!step.content || step.content.trim() === '')) {
-          toast.error("Todos os passos de texto devem ter conteúdo");
-          return;
-        }
-        if (step.type === 'image' && !step.base64) {
-          toast.error("Todos os passos de imagem devem ter uma imagem selecionada");
-          return;
-        }
-      }
-    }
-
+    setSending(true);
     try {
       // Montar fluxo_mensagens — imagem SOBE pro Storage (a WAHA exige base64
       // puro/URL; gravar o blob com prefixo `data:` era o bug da imagem 422 KB)
@@ -864,7 +1142,7 @@ export function CampanhasConteudo({
           fluxoSteps.map(step =>
             step.type === 'text'
               ? { type: 'text' as const, content: step.content }
-              : { type: 'image' as const, base64: step.base64, mimetype: step.mimetype },
+              : { type: 'image' as const, base64: step.base64, mimetype: step.mimetype, url: step.url },
           ),
           async (base64, mimetype) => {
             try {
@@ -904,9 +1182,11 @@ export function CampanhasConteudo({
       // `montarNumbers` ainda filtra entradas que não são telefone.
       const numbersWithInstance = montarNumbers(contatosFinais as any[]);
 
-      // Upload da imagem antiga (compatibilidade)
+      // Upload da imagem antiga (compatibilidade) — só sobe quando há
+      // base64 novo; a imagem única de um rascunho retomado já está no
+      // Storage e é reaproveitada sem upload (ver rascunhoImagemUrl).
       let imagem_url: string | null = null;
-      if (disparoImage) {
+      if (disparoImage && disparoImage.base64) {
         try {
           const base64Clean = disparoImage.base64.replace(/^data:[^;]+;base64,/, '');
           const uploadRes = await fetch('/api/upload-media', {
@@ -925,6 +1205,11 @@ export function CampanhasConteudo({
         } catch (err) {
           console.error('Erro ao upload imagem:', err);
         }
+      } else if (rascunhoEmEdicaoId && disparoImage) {
+        // RETOMAR RASCUNHO — imagem única que já estava no Storage: mantém
+        // a URL sem subir de novo (se o usuário tirou a imagem, disparoImage
+        // é null e a URL é limpa no update).
+        imagem_url = rascunhoImagemUrl;
       }
 
       // Enviar para API
@@ -962,25 +1247,73 @@ export function CampanhasConteudo({
         body.fluxo_mensagens = fluxo_mensagens;
       }
 
-      const { error } = await supabase.from('bulk_campaigns').insert([body]);
+      // FASE 2 (08/12) — o disparo nasce 'rascunho' e o modo 'enviar'
+      // promove para 'running' na sequência (enviarDisparo), reaproveitando
+      // a rota /api/bulk/send. Se a promoção falhar, o rascunho recém-
+      // criado é descartado para não deixar duplicata órfã — e o
+      // formulário fica intacto para tentar de novo.
+      // RETOMAR RASCUNHO — editando um rascunho salvo: atualiza a linha
+      // dele em vez de inserir outra (sem duplicata). Os contadores não
+      // são tocados no update (um rascunho nunca enviou nada). Se a linha
+      // sumiu no meio do caminho (excluída em outra aba), cria de novo.
+      let disparoId: string | null = rascunhoEmEdicaoId;
+      if (disparoId) {
+        const bodyAtualizar: any = { ...body };
+        delete bodyAtualizar.sent;
+        delete bodyAtualizar.failed;
+        const { data: atualizado, error: erroUpdate } = await supabase
+          .from('bulk_campaigns')
+          .update(bodyAtualizar)
+          .eq('id', disparoId)
+          .select('id')
+          .single();
+        if (erroUpdate && (erroUpdate as any).code !== 'PGRST116') throw erroUpdate;
+        if (!atualizado?.id) disparoId = null;
+      }
+      if (!disparoId) {
+        const { data: criado, error } = await supabase
+          .from('bulk_campaigns')
+          .insert([body])
+          .select('id')
+          .single();
+        if (error) throw error;
+        if (!criado?.id) throw new Error('insert sem id');
+        disparoId = criado.id;
+      }
+      if (!disparoId) throw new Error('não foi possível preparar o disparo');
 
-      if (error) throw error;
+      if (modo === 'enviar') {
+        const ok = await enviarDisparo(disparoId, true);
+        if (!ok) {
+          // Só descarta a linha quando ela nasceu agora: um rascunho
+          // retomado já existia antes e continua salvo para tentar de novo.
+          if (!rascunhoEmEdicaoId) {
+            await supabase.from('bulk_campaigns').delete().eq('id', disparoId);
+          }
+          toast.error('Não foi possível iniciar o disparo. Confira os dados e tente de novo.');
+          return;
+        }
+        toast.success(
+          tipoEnvio === 'remarketing'
+            ? `Remarketing iniciado! ${contatosFinais.length} conversa(s) — acompanhe em Visão Geral.`
+            : `Disparo iniciado! ${contatosFinais.length} mensagem(ns) — acompanhe em Visão Geral.`,
+        );
+      } else {
+        toast.success(
+          rascunhoEmEdicaoId
+            ? 'Rascunho atualizado! Ele continua no Painel de Envios (aba Visão Geral).'
+            : 'Rascunho salvo! Ele está no Painel de Envios (aba Visão Geral).',
+        );
+      }
 
-      // 07/11 — o disparo nasce "rascunho": o aviso diz ONDE enviar,
-      // senão o usuário cria e não acha o botão de Enviar.
-      const dicaEnvio = " Agora clique em ENVIAR no Painel de Envios.";
-      const msg = (tipoEnvio === 'remarketing'
-        ? `Remarketing criado! ${contatosFinais.length} conversa(s) de 24h sem resposta.`
-        : tipoEnvio === 'avulso'
-          ? "Disparo avulso criado!"
-          : `Disparo em massa criado! ${contatosImportados.length} contatos.`) + dicaEnvio;
-      toast.success(msg);
-
+      setMostrarRevisao(false);
       resetarDialog();
       loadCampanhas();
     } catch (error) {
       console.error('Erro ao criar disparo:', error);
       toast.error("Não foi possível criar o disparo.");
+    } finally {
+      setSending(false);
     }
   };
 
@@ -1010,6 +1343,7 @@ export function CampanhasConteudo({
   const resetarDialog = () => {
     setShowDisparoDialog(false);
     setShowRemarketingDialog(false);
+    setMostrarRevisao(false);
     setSomenteRemarketing(false);
     setEscolhendoCampanhaRemarketing(false);
     setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '' });
@@ -1020,6 +1354,8 @@ export function CampanhasConteudo({
     setTipoEnvio('avulso');
     setPublicoRemarketing(null);
     setCarregandoPublico(false);
+    setRascunhoEmEdicaoId(null);
+    setRascunhoImagemUrl(null);
   };
 
   // FASE 1 (08/12) — as três opções da área de Disparos. "Disparo" abre o
@@ -1042,8 +1378,76 @@ export function CampanhasConteudo({
     setShowRemarketingDialog(true);
   };
 
-  const enviarDisparo = async (disparoId: string) => {
-    setSending(true);
+  // RETOMAR RASCUNHO — busca a linha completa do rascunho (o GET de lista
+  // não traz `fluxo_mensagens`) e reabre o diálogo de Novo Disparo já
+  // preenchido. A campanha vinculada vem numa busca pontual, para não
+  // depender do `loadCampanhas` ter terminado.
+  const retomarRascunho = async (id: string) => {
+    try {
+      const { data, error } = await supabase
+        .from('bulk_campaigns')
+        .select('id, name, message, mensagem, numbers, tipo, regra, promocao_id, campanha_id, instancia, intervalo, intervalo_passos, delay_inicial, imagem_url, fluxo_mensagens, status')
+        .eq('id', id)
+        .single();
+      if (error || !data) {
+        toast.error('Não encontrei esse rascunho. Ele pode ter sido excluído.');
+        return;
+      }
+      if (data.status !== 'rascunho' && data.status !== 'pending') {
+        toast.error('Esse disparo já não é mais um rascunho.');
+        return;
+      }
+      const form = mapearRascunhoParaFormulario(data);
+      let campanha: Campanha | null = null;
+      if (form.campanhaId) {
+        const { data: c } = await supabase
+          .from('campanhas')
+          .select('*')
+          .eq('id', form.campanhaId)
+          .single();
+        campanha = (c as Campanha) ?? null;
+      }
+      // O diálogo pode ter estado sujo de uma abertura anterior — limpa
+      // tudo antes de preencher (o reset fecha os diálogos; reabrimos no fim).
+      resetarDialog();
+      setTipoEnvio(form.tipoEnvio);
+      setNovoDisparo(form.novoDisparo);
+      setFluxoSteps(form.fluxoSteps);
+      setContatosImportados(form.contatosImportados);
+      setDisparoImage(form.disparoImage);
+      setPublicoRemarketing(form.publicoRemarketing);
+      setCampanhaSelecionada(campanha);
+      setRascunhoEmEdicaoId(form.rascunhoId);
+      setRascunhoImagemUrl(form.imagemUrl);
+      setShowDisparoDialog(true);
+    } catch (err) {
+      console.error('Erro ao retomar rascunho:', err);
+      toast.error('Não consegui abrir esse rascunho. Tente de novo.');
+    }
+  };
+
+  // RETOMAR RASCUNHO — pedido vindo do Painel de Envios (via page.tsx):
+  // quando o id chega, abre o rascunho e consome o pedido.
+  useEffect(() => {
+    if (!rascunhoParaRetomarId) return;
+    let vivo = true;
+    (async () => {
+      await retomarRascunho(rascunhoParaRetomarId);
+      if (vivo) aoRetomarConsumido?.();
+    })();
+    return () => {
+      vivo = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rascunhoParaRetomarId]);
+
+
+  // FASE 2 (08/12) — a UI não expõe mais o envio de rascunhos: o único
+  // chamador é o fluxo de criação (criarDisparo, modo 'enviar'). O
+  // `silencioso` deixa o fluxo de criação controlar o toast — e o
+  // retorno booleano diz se deu para iniciar de fato.
+  const enviarDisparo = async (disparoId: string, silencioso = false): Promise<boolean> => {
+    if (!silencioso) setSending(true);
     try {
       const response = await fetch('/api/bulk/send', {
         method: 'POST',
@@ -1052,16 +1456,18 @@ export function CampanhasConteudo({
       });
       const result = await response.json();
       if (result.success) {
-        toast.success(result.message || "Mensagens sendo enviadas.");
+        if (!silencioso) toast.success(result.message || "Mensagens sendo enviadas.");
         loadCampanhas();
+        return true;
       } else {
         throw new Error(result.error);
       }
     } catch (error) {
       console.error('Erro ao enviar disparo:', error);
-      toast.error("Não foi possível enviar o disparo.");
+      if (!silencioso) toast.error("Não foi possível enviar o disparo.");
+      return false;
     } finally {
-      setSending(false);
+      if (!silencioso) setSending(false);
     }
   };
   const pararDisparo = async (disparoId: string) => {
@@ -1203,6 +1609,81 @@ export function CampanhasConteudo({
             </div>
           )}
 
+          {/* FASE 2 (08/12) — revisão antes de confirmar (estilo Meta Ads):
+              o resumo substitui o formulário dentro do mesmo diálogo. O
+              "Voltar e revisar" só esconde o resumo — os dados continuam no
+              formulário, intactos. */}
+          {mostrarRevisao ? (
+            <div className="space-y-4 mt-4">
+              <div className="bg-gray-700/50 rounded-lg p-4">
+                <h3 className="text-white font-semibold">Revise antes de enviar</h3>
+                <p className="text-gray-400 text-sm mt-1">
+                  Confira os dados — o disparo começa assim que você confirmar. Dá para voltar e ajustar sem perder nada.
+                </p>
+              </div>
+              {(() => {
+                const resumo = montarResumoRevisao({
+                  nome: novoDisparo.nome,
+                  tipoEnvio,
+                  instanceName: novoDisparo.instanceName,
+                  mapaNumeros,
+                  telefoneAvulso: novoDisparo.telefone_avulso,
+                  contatosImportados,
+                  publicoRemarketing,
+                  fluxoSteps,
+                  mensagem: novoDisparo.mensagem,
+                  disparoImage,
+                  intervalo: novoDisparo.intervalo,
+                  intervaloPassos: novoDisparo.intervalo_passos,
+                  delayInicial: novoDisparo.delay_inicial,
+                  campanhaNome: campanhaSelecionada?.nome,
+                });
+                return (
+                  <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-2">
+                    <p className="text-gray-300 text-sm"><strong>Disparo:</strong> {resumo.nome}</p>
+                    <p className="text-gray-300 text-sm"><strong>Tipo:</strong> {resumo.tipoRotulo}</p>
+                    <p className="text-gray-300 text-sm"><strong>WhatsApp de origem:</strong> {resumo.origem}</p>
+                    <p className="text-gray-300 text-sm"><strong>Contatos:</strong> {resumo.totalContatos} mensagem(ns)</p>
+                    <p className="text-gray-300 text-sm"><strong>Campanha:</strong> {resumo.campanha}</p>
+                    <p className="text-gray-300 text-sm">
+                      <strong>Ritmo:</strong> 1 mensagem a cada {resumo.intervalo}s
+                      {resumo.delayInicial > 0 ? `, aguardando ${resumo.delayInicial}s antes da primeira` : ''}
+                      {resumo.passos.length > 0 ? `, ${resumo.intervaloPassos}s entre passos` : ''}
+                    </p>
+                    {resumo.passos.length > 0 ? (
+                      <div>
+                        <p className="text-gray-300 text-sm font-semibold mt-2">Fluxo de mensagens ({resumo.passos.length} passo(s)):</p>
+                        <ul className="mt-1 space-y-1">
+                          {resumo.passos.map((passo, idx) => (
+                            <li key={idx} className="text-gray-400 text-sm">
+                              {passo.tipo === 'texto' ? '📝' : '🖼️'} #{idx + 1} — {passo.resumo || '(vazio)'}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : (
+                      <div>
+                        <p className="text-gray-300 text-sm font-semibold mt-2">Mensagem única:</p>
+                        <p className="text-gray-400 text-sm whitespace-pre-wrap mt-1">{resumo.mensagemUnica}</p>
+                        {resumo.imagemUnica && (
+                          <p className="text-gray-400 text-sm mt-1">🖼️ Imagem: {resumo.imagemUnica}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+              <Button onClick={() => criarDisparo('enviar')} disabled={sending} className="w-full bg-emerald-600 hover:bg-emerald-700">
+                <Send className="h-4 w-4 mr-2" /> Efetuar disparo
+              </Button>
+              <Button onClick={() => criarDisparo('rascunho')} disabled={sending} variant="outline" className="w-full border-gray-600 text-gray-200 hover:bg-gray-700">
+                <Save className="h-4 w-4 mr-2" /> Salvar como rascunho
+              </Button>
+              <Button onClick={() => setMostrarRevisao(false)} disabled={sending} variant="ghost" className="w-full text-gray-300 hover:text-white">
+                <ArrowLeft className="h-4 w-4 mr-2" /> Voltar e revisar
+              </Button>
+            </div>
+          ) : (
           <Tabs value={tipoEnvio} onValueChange={(v) => setTipoEnvio(v as 'avulso' | 'massa' | 'remarketing')}>
             {/* 19/10 — na tela de Disparo as abas ficam no topo (bulk):
                 aqui dentro escondemos a cópia (o conteúdo já nasce na aba
@@ -1327,7 +1808,7 @@ export function CampanhasConteudo({
                                   <div className="flex-1 min-w-0">
                                     <p className="text-xs text-gray-300 truncate">{step.name}</p>
                                   </div>
-                                  <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined } : s))} className="text-gray-400 hover:text-red-400">
+                                  <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined, url: undefined } : s))} className="text-gray-400 hover:text-red-400">
                                     <X className="h-4 w-4" />
                                   </button>
                                 </div>
@@ -1529,7 +2010,7 @@ export function CampanhasConteudo({
                                   <div className="flex-1 min-w-0">
                                     <p className="text-xs text-gray-300 truncate">{step.name}</p>
                                   </div>
-                                  <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined } : s))} className="text-gray-400 hover:text-red-400">
+                                  <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined, url: undefined } : s))} className="text-gray-400 hover:text-red-400">
                                     <X className="h-4 w-4" />
                                   </button>
                                 </div>
@@ -1727,15 +2208,19 @@ export function CampanhasConteudo({
                 })()}
               </div>
 
-              <Button onClick={criarDisparo} className="w-full bg-emerald-600 hover:bg-emerald-700">
+              {/* FASE 2 (08/12) — o rodapé não cria mais: valida e abre a
+                  revisão. O disparo de fato só acontece no "Efetuar disparo"
+                  da revisão (ou vira rascunho em "Salvar como rascunho"). */}
+              <Button onClick={abrirRevisao} disabled={sending} className="w-full bg-emerald-600 hover:bg-emerald-700">
                 {tipoEnvio === 'massa'
-                  ? `Criar Disparo (${contatosImportados.length} contatos)`
+                  ? `Revisar e disparar (${contatosImportados.length} contatos)`
                   : tipoEnvio === 'remarketing'
-                    ? `Criar Disparo (${publicoRemarketing?.contatos.length ?? 0} contatos)`
-                    : 'Criar Disparo'}
+                    ? `Revisar e disparar (${publicoRemarketing?.contatos.length ?? 0} contatos)`
+                    : 'Revisar e disparar'}
               </Button>
             </div>
           </Tabs>
+          )}
     </>
   );
 
@@ -2024,11 +2509,10 @@ export function CampanhasConteudo({
                                   </TableCell>
                                   <TableCell>
                                     <div className="flex gap-1">
-                                      {disparo.status === 'rascunho' && (
-                                        <Button size="sm" variant="ghost" title="Enviar disparo" onClick={() => enviarDisparo(disparo.id)} disabled={sending} className="text-emerald-400 hover:text-emerald-300">
-                                          <Send className="h-4 w-4" />
-                                        </Button>
-                                      )}
+                                      {/* FASE 2 (08/12) — sem botão Enviar aqui: o disparo
+                                          acontece só no fluxo de criação (revisão →
+                                          "Efetuar disparo"). O rascunho salvo aparece
+                                          no Painel de Envios, sem envio por aqui. */}
                                       {(disparo.status === 'running' || disparo.status === 'processing') && (
                                         <Button size="sm" variant="ghost" onClick={() => pararDisparo(disparo.id)} className="text-red-400 hover:text-red-300">
                                           <Square className="h-4 w-4" />

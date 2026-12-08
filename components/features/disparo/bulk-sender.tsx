@@ -8,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Play,
   Pause,
+  Pencil,
   Send,
   CheckCircle,
   XCircle,
@@ -102,7 +103,7 @@ function rotuloTipo(tipo?: string | null, comCampanha?: boolean) {
   return { texto: "Campanha", estilo: "bg-blue-500/15 text-blue-300 border-blue-500/30" };
 }
 
-export function BulkSender({ apenasPainel = false }: { apenasPainel?: boolean }) {
+export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenasPainel?: boolean; onRetomarRascunho?: (id: string) => void }) {
   // 19/10 (pedido do João) — as 3 opções de disparo NA TELA: Avulso é o
   // form daqui; Em Massa/Remarketing embutem o mesmo formulário do
   // "Novo Disparo" (sem modal), já na aba certa.
@@ -379,6 +380,11 @@ export function BulkSender({ apenasPainel = false }: { apenasPainel?: boolean })
     }
   };
 
+  // FASE 2 (08/12) — sem uso na UI: o envio de rascunhos saiu da tela
+  // (o disparo acontece só no fluxo de criação, com revisão — ver
+  // enviarDisparo em campanhas-conteudo). Mantida para a rota
+  // /api/bulk/send não perder seu chamador no código caso um fluxo
+  // precise disparar um rascunho existente.
   // Enviar campanha
   const enviarCampanha = async (campaign: Campaign) => {
     try {
@@ -862,12 +868,15 @@ export function BulkSender({ apenasPainel = false }: { apenasPainel?: boolean })
                     />
                   </div>
 
-{/* Campanhas criadas e ainda não enviadas — a ação de
-                      disparar continua aqui, sem precisar da lista antiga */}
+{/* Rascunhos salvos — FASE 2 (08/12): o envio saiu daqui. O
+                      disparo acontece só no fluxo de criação (revisão →
+                      "Efetuar disparo"); aqui o rascunho fica visível
+                      num único lugar, com a opção de excluir. RETOMAR
+                      reabre o rascunho no Novo Disparo, já preenchido. */}
                   {pendentes.length > 0 && (
                     <div className="bg-amber-500/10 border border-amber-400/30 rounded-lg p-3">
                       <p className="text-xs font-semibold text-amber-300 mb-2">
-                        ⏳ {pendentes.length} disparo(s) criado(s) e ainda não enviados
+                        💾 {pendentes.length} rascunho(s) salvo(s)
                       </p>
                       <div className="space-y-2">
                         {pendentes.map((c) => (
@@ -879,11 +888,12 @@ export function BulkSender({ apenasPainel = false }: { apenasPainel?: boolean })
                             <div className="flex items-center gap-2 shrink-0">
                               <Button
                                 size="sm"
-                                onClick={() => enviarCampanha(c)}
-                                className="bg-[#3B64CF] hover:bg-[#3B64CF]/80 text-white"
+                                variant="ghost"
+                                title="Retomar rascunho — abrir no Novo Disparo"
+                                onClick={() => onRetomarRascunho?.(c.id)}
+                                className="text-emerald-300 hover:text-emerald-200 hover:bg-emerald-500/10"
                               >
-                                <Play className="h-4 w-4 mr-1" />
-                                Enviar
+                                <Pencil className="h-4 w-4 mr-1" /> Retomar
                               </Button>
                               <Button
                                 size="sm"
@@ -1006,27 +1016,9 @@ export function BulkSender({ apenasPainel = false }: { apenasPainel?: boolean })
                                     Retomar
                                   </Button>
                                 )}
-                                {/* 12/11 — o ENVIAR junto do proprio disparo
-                                    (pedido: botao no mesmo local onde o disparo
-                                    criado aparece); stopPropagation para nao
-                                    expandir a linha. */}
-                                {["rascunho", "pending", "pendente"].includes(
-                                  c.status
-                                ) && (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    title="Enviar disparo"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void enviarCampanha(c);
-                                    }}
-                                    className="h-5 px-1.5 text-[10px] text-blue-300 hover:text-blue-200 hover:bg-blue-500/20 shrink-0"
-                                  >
-                                    <Send className="h-3 w-3 mr-0.5" />
-                                    Enviar
-                                  </Button>
-                                )}
+                                {/* FASE 2 (08/12) — sem Enviar aqui também: o
+                                    envio de rascunhos saiu da UI (o disparo
+                                    acontece só no fluxo de criação). */}
                                 <span className="text-white/40 shrink-0">
                                   {aberta ? "▲" : "▼"}
                                 </span>
