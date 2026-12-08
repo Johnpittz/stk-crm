@@ -105,3 +105,31 @@ export function acharBotaoSalvar(
   }
   return null;
 }
+
+/** Nó (ou dublê de teste) com as operações de DOM que a decisão de clique usa. */
+export type NoDecisao = {
+  contains?: (outro: Node | null) => boolean;
+  closest?: (seletor: string) => unknown;
+};
+
+/**
+ * 08/12 — decide se um pointerdown deve abrir o aviso "Suas alterações
+ * não foram salvas". Só pergunta quando há tentativa real de fechar o
+ * diálogo sujo: clique fora dele (overlay/fundo), com o formulário sujo.
+ *
+ * Falso positivo corrigido: o conteúdo flutuante do Radix (ex.: as opções
+ * do Select, renderizadas num portal `[data-radix-popper-content-wrapper]`
+ * FORA do `[role="dialog"]`) NÃO é clique fora — o usuário está interagindo
+ * com o formulário, não tentando fechar. Antes, clicar numa opção do Select
+ * de WhatsApp/Promoção abria o aviso a todo momento no Novo Disparo.
+ */
+export function devePerguntarFechamento(
+  alvo: NoDecisao | null,
+  dialogoSujo: NoDecisao | null,
+): boolean {
+  if (!dialogoSujo || !alvo) return false;
+  if (dialogoSujo.contains?.(alvo as unknown as Node | null)) return false;
+  if (alvo.closest?.('[role="dialog"]')) return false;
+  if (alvo.closest?.("[data-radix-popper-content-wrapper]")) return false;
+  return true;
+}

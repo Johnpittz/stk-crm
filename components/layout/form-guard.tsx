@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { acharBotaoSalvar, ehBusca, ehExcecaoGuard, ehEnterSalvavel, ehFechadorDeModal, podeFecharModal, type ElemLike } from "@/lib/form-guard";
+import { acharBotaoSalvar, devePerguntarFechamento, ehBusca, ehExcecaoGuard, ehEnterSalvavel, ehFechadorDeModal, podeFecharModal, type ElemLike, type NoDecisao } from "@/lib/form-guard";
 
 /**
  * FormGuard — 22/10 (pedido do João: "no sistema inteiro, inclusive
@@ -192,13 +192,12 @@ export function FormGuard() {
     document.addEventListener("click", noClique, true);
 
     // o Radix fecha com clique no overlay (pointerdown fora do dialog)
+    // 08/12 — a decisão vive em devePerguntarFechamento: clique em conteúdo
+    // flutuante do Radix (ex.: opção do Select, num portal fora do dialog)
+    // é interação com o formulário, não tentativa de fechar.
     const noPointerFora = (e: PointerEvent) => {
       if (silencioso()) return;
-      const dlg = dialogoSujo();
-      if (!dlg) return;
-      if (dlg.contains(e.target as Node)) return;
-      // clique dentro de QUALQUER diálogo (inclusive o do aviso) não interfere
-      if ((e.target as HTMLElement).closest?.('[role="dialog"]')) return;
+      if (!devePerguntarFechamento(e.target as NoDecisao | null, dialogoSujo())) return;
       perguntar(e, refazerFechamento);
     };
     document.addEventListener("pointerdown", noPointerFora, true);
