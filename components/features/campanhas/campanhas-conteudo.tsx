@@ -16,7 +16,7 @@ import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload,
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 // Bug 03/10: imagem do fluxo sobe pro Storage e a lista só recebe telefones
-import { prepararPassosDoFluxo, montarNumbers } from '@/lib/marketing/disparo-fluxo';
+import { prepararPassosDoFluxo, montarNumbers, extrairTelefones } from '@/lib/marketing/disparo-fluxo';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import * as XLSX from 'xlsx';
 
@@ -226,7 +226,7 @@ export const FILTROS_STATUS = [
  * Aviso do novo disparo: dizer QUAL campo obrigatório falta.
  *
  * Antes era "Preencha todos os campos obrigatórios" — quem preenche o
- * nome e a meta primeiro não percebia que pulou o WhatsApp, que agora é
+ * nome primeiro não percebia que pulou o WhatsApp, que agora é
  * o primeiro campo do formulário (04/12).
  */
 export function campoObrigatorioFaltando(disparo: {
@@ -341,8 +341,6 @@ export function CampanhasConteudo({
     nome: '', mensagem: '', instanceName: '', phone_from: '',
     intervalo: 5, intervalo_passos: 2, delay_inicial: 0,
     promocao_id: '', telefone_avulso: '',
-    // 02/11 (pedido do João) — META de mensagens do disparo
-    meta: 0
   });
   
   // Fluxo de mensagens: array de passos { type: 'text'|'image', content?: string, base64?: string, preview?: string, mimetype?: string, url?: string }
@@ -818,10 +816,9 @@ export function CampanhasConteudo({
 
     // Validação por tipo de envio
     if (tipoEnvio === 'avulso') {
-      const numeros = novoDisparo.telefone_avulso
-        .split(/[\n,]+/)
-        .map(n => n.replace(/\D/g, '').trim())
-        .filter(n => n.length >= 10);
+      // Vírgula, ponto-e-vírgula, tab, quebra de linha ou espaço entre números
+      // completos — o jeito que sai de uma planilha colada (ver extrairTelefones).
+      const numeros = extrairTelefones(novoDisparo.telefone_avulso);
       if (numeros.length === 0) {
         toast.error("Digite pelo menos um número de telefone válido");
         return;
@@ -892,10 +889,7 @@ export function CampanhasConteudo({
       }
 
       const contatosAvulso = tipoEnvio === 'avulso'
-        ? novoDisparo.telefone_avulso
-            .split(/[\n,]+/)
-            .map(n => n.replace(/\D/g, '').trim())
-            .filter(n => n.length >= 10)
+        ? extrairTelefones(novoDisparo.telefone_avulso)
             .map(n => ({ nome: '', telefone: n }))
         : [];
 
@@ -949,9 +943,6 @@ export function CampanhasConteudo({
         imagem_url,
       };
 
-      // 02/11 — META de mensagens (coluna nova `meta`; ver migration 104)
-      if (Number(novoDisparo.meta) > 0) body.meta = Number(novoDisparo.meta);
-
       // M1.3 — auditoria: de onde veio a lista (fica gravado na campanha)
       // 22/10: gravava 'avulso' até pro modo Massa — badge de origem exigia o real.
       body.tipo = tipoEnvio;
@@ -971,14 +962,7 @@ export function CampanhasConteudo({
         body.fluxo_mensagens = fluxo_mensagens;
       }
 
-      let { error } = await supabase.from('bulk_campaigns').insert([body]);
-
-      // 02/11 — se a coluna `meta` ainda não existe no Supabase (migration 104
-      // pendente), repete SEM ela para a criação nunca travar.
-      if (error && body.meta !== undefined && /meta/i.test(error.message || '')) {
-        const { meta, ...semMeta } = body;
-        ({ error } = await supabase.from('bulk_campaigns').insert([semMeta]));
-      }
+      const { error } = await supabase.from('bulk_campaigns').insert([body]);
 
       if (error) throw error;
 
@@ -1028,7 +1012,7 @@ export function CampanhasConteudo({
     setShowRemarketingDialog(false);
     setSomenteRemarketing(false);
     setEscolhendoCampanhaRemarketing(false);
-    setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '', meta: 0 });
+    setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '' });
     setDisparoImage(null);
     setFluxoSteps([]);
     setContatosImportados([]);
@@ -1260,29 +1244,16 @@ export function CampanhasConteudo({
                 <Label className="text-gray-300">Nome do Disparo *</Label>
                 <Input value={novoDisparo.nome} onChange={(e) => setNovoDisparo({...novoDisparo, nome: e.target.value})} placeholder="Ex: Envio 1 - Clientes Ativos" className="bg-gray-700 border-gray-600 text-white" />
               </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <Label className="text-gray-300">Meta de Mensagens</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    value={novoDisparo.meta || ''}
-                    onChange={(e) => setNovoDisparo({...novoDisparo, meta: parseInt(e.target.value) || 0})}
-                    placeholder="Ex: 100"
-                    className="bg-gray-700 border-gray-600 text-white"
-                  />
-                </div>
-                <div>
-                  <Label className="text-gray-300">Promoção (Opcional)</Label>
-                  <Select value={novoDisparo.promocao_id || undefined} onValueChange={(v) => setNovoDisparo({...novoDisparo, promocao_id: v})}>
-                    <SelectTrigger className="bg-gray-700 border-gray-600 text-white"><SelectValue placeholder="Nenhuma" /></SelectTrigger>
-                    <SelectContent className="bg-gray-700 border-gray-600">
-                      {promocoes.map((promocao) => (
-                        <SelectItem key={promocao.id} value={promocao.id}>{promocao.nome} ({promocao.cupom})</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+              <div>
+                <Label className="text-gray-300">Promoção (Opcional)</Label>
+                <Select value={novoDisparo.promocao_id || undefined} onValueChange={(v) => setNovoDisparo({...novoDisparo, promocao_id: v})}>
+                  <SelectTrigger className="bg-gray-700 border-gray-600 text-white"><SelectValue placeholder="Nenhuma" /></SelectTrigger>
+                  <SelectContent className="bg-gray-700 border-gray-600">
+                    {promocoes.map((promocao) => (
+                      <SelectItem key={promocao.id} value={promocao.id}>{promocao.nome} ({promocao.cupom})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               {/* ABAS POR TIPO */}
@@ -1300,13 +1271,10 @@ export function CampanhasConteudo({
                     className="bg-gray-700 border-gray-600 text-white mt-1 min-h-[100px] font-mono text-sm"
                   />
                   <p className="text-gray-500 text-xs mt-1">
-                    Um número por linha, ou separados por vírgula. Formato: código do país + DDD + número
+                    Um por linha, separados por vírgula, ponto-e-vírgula ou tab — pode colar direto da planilha. Formato: código do país + DDD + número
                   </p>
                   {novoDisparo.telefone_avulso && (() => {
-                    const numeros = novoDisparo.telefone_avulso
-                      .split(/[\n,]+/)
-                      .map(n => n.replace(/\D/g, '').trim())
-                      .filter(n => n.length >= 10);
+                    const numeros = extrairTelefones(novoDisparo.telefone_avulso);
                     return numeros.length > 0 ? (
                       <div className="mt-2 flex items-center gap-2">
                         <Badge className="bg-emerald-600 text-emerald-100">{numeros.length} número{numeros.length > 1 ? 's' : ''}</Badge>
@@ -1752,10 +1720,7 @@ export function CampanhasConteudo({
                   <p className="text-emerald-400 text-sm mt-1"><strong>{contatosImportados.length}</strong> mensagens serão enviadas</p>
                 )}
                 {tipoEnvio === 'avulso' && novoDisparo.telefone_avulso && (() => {
-                  const count = novoDisparo.telefone_avulso
-                    .split(/[\n,]+/)
-                    .map(n => n.replace(/\D/g, '').trim())
-                    .filter(n => n.length >= 10).length;
+                  const count = extrairTelefones(novoDisparo.telefone_avulso).length;
                   return count > 0 ? (
                     <p className="text-emerald-400 text-sm mt-1"><strong>{count}</strong> mensagens serão enviadas</p>
                   ) : null;

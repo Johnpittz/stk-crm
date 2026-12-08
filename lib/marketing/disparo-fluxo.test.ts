@@ -3,6 +3,7 @@ import {
   limparBase64,
   ehTelefone,
   montarNumbers,
+  extrairTelefones,
   prepararPassosDoFluxo,
   type PassoFluxo,
 } from './disparo-fluxo'
@@ -71,6 +72,66 @@ describe('montarNumbers — só contatos, nunca a instância', () => {
     expect(montarNumbers(['6282735286'])).toEqual([
       { nome: '', telefone: '6282735286' },
     ])
+  })
+
+  it('string com separadores expande para vários contatos', () => {
+    expect(montarNumbers(['5562999190117, 5562999190118'])).toEqual([
+      { nome: '', telefone: '5562999190117' },
+      { nome: '', telefone: '5562999190118' },
+    ])
+  })
+})
+
+describe('extrairTelefones — colar da planilha (vírgula, ;, tab, linha)', () => {
+  it('número, número, número colado vira 3 contatos', () => {
+    expect(
+      extrairTelefones('5562999190117, 5562999190118,5562999190119'),
+    ).toEqual(['5562999190117', '5562999190118', '5562999190119'])
+  })
+
+  it('um por linha continua funcionando', () => {
+    expect(extrairTelefones('5562999190117\n5562999190118\n5562999190119')).toEqual([
+      '5562999190117',
+      '5562999190118',
+      '5562999190119',
+    ])
+  })
+
+  it('ponto-e-vírgula (CSV pt-BR) e tab (linha de planilha)', () => {
+    expect(extrairTelefones('5562999190117;5562999190118; 5562999190119')).toEqual([
+      '5562999190117',
+      '5562999190118',
+      '5562999190119',
+    ])
+    expect(extrairTelefones('5562999190117\t5562999190118\t5562999190119')).toEqual([
+      '5562999190117',
+      '5562999190118',
+      '5562999190119',
+    ])
+  })
+
+  it('mistura de separadores', () => {
+    expect(
+      extrairTelefones('5562999190117, 5562999190118\n5562999190119;5562999190120'),
+    ).toEqual(['5562999190117', '5562999190118', '5562999190119', '5562999190120'])
+  })
+
+  it('números completos separados só por espaço', () => {
+    expect(extrairTelefones('5562999190117 5562999190118')).toEqual([
+      '5562999190117',
+      '5562999190118',
+    ])
+  })
+
+  it('número formatado continua sendo UM número', () => {
+    expect(extrairTelefones('+55 (62) 99190-1117')).toEqual(['5562991901117'])
+    expect(extrairTelefones('(62) 99190-1117')).toEqual(['62991901117'])
+  })
+
+  it('descarta curtos demais e ignora vazio', () => {
+    expect(extrairTelefones('123, 55, 5562999190117')).toEqual(['5562999190117'])
+    expect(extrairTelefones('')).toEqual([])
+    expect(extrairTelefones('   \n , ; ')).toEqual([])
   })
 })
 

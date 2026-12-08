@@ -42,18 +42,52 @@ export function ehTelefone(valor: unknown): boolean {
 }
 
 /**
+ * Extrai telefones de um texto colado ou digitado (campo Avulso).
+ *
+ * Aceita números separados por quebra de linha, vírgula, ponto-e-vírgula
+ * ou tab — o jeito que sai de uma planilha colada — e, dentro de um mesmo
+ * pedaço, por espaços quando cada pedaço é um número completo
+ * ("5562999190117 5562999190118"). Números formatados ("(62) 99190-1117",
+ * "+55 62 99190-1117") continuam valendo como UM número: só vira vários
+ * quando o pedaço tem dígitos demais para um só telefone (>13).
+ * Só entram números com 10 a 13 dígitos (código do país + DDD + número);
+ * o resto é descartado, como antes.
+ */
+export function extrairTelefones(texto: string): string[] {
+  const out: string[] = []
+  for (const pedaco of String(texto ?? '').split(/[\n,;\t]+/)) {
+    const digitos = pedaco.replace(/\D/g, '')
+    if (digitos.length >= 10 && digitos.length <= 13) {
+      out.push(digitos)
+      continue
+    }
+    if (digitos.length > 13) {
+      // Dois ou mais números completos separados só por espaço.
+      for (const parte of pedaco.split(/\s+/)) {
+        const d = parte.replace(/\D/g, '')
+        if (d.length >= 10 && d.length <= 13) out.push(d)
+      }
+    }
+    // Menos de 10 dígitos: não é um telefone completo — descartado.
+  }
+  return out
+}
+
+/**
  * Monta a coluna `numbers` da campanha: só contatos válidos.
  * (Antes a instância era prefixada na lista em massa/avulso — só o remarketing
  * estava corrigido.)
+ * Entrada em string pode trazer vários números juntos ("num, num") — cada
+ * um vira um contato; objeto continua sendo um contato só.
  */
 export function montarNumbers(
   contatos: Array<{ nome?: string; telefone?: string } | string>,
 ): Array<{ nome: string; telefone: string }> {
   return contatos
-    .map((c) =>
+    .flatMap((c) =>
       typeof c === 'string'
-        ? { nome: '', telefone: c }
-        : { nome: c.nome || '', telefone: c.telefone || '' },
+        ? extrairTelefones(c).map((telefone) => ({ nome: '', telefone }))
+        : [{ nome: c.nome || '', telefone: c.telefone || '' }],
     )
     .filter((c) => ehTelefone(c.telefone))
 }
