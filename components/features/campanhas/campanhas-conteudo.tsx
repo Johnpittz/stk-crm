@@ -83,33 +83,80 @@ export function podeReenviar(disparo: { status?: string; failed?: number }): boo
 }
 
 /**
- * FASE 1 (08/12) — status do CARTÃO a partir dos disparos do grupo.
- *
- * Antes o badge mostrava `campanha.status` (o status do agrupador), que
- * quase nunca refletia o que estava acontecendo nos disparos — um grupo
- * com disparos falhados aparecia como "Em Andamento". Agora o badge é
- * derivado dos disparos, com prioridade para o que precisa de atenção:
- * rodando > falhou > pausado > rascunho > concluído > cancelado.
- * Grupo vazio retorna null — o cartão usa o status da campanha.
+ * Normaliza o status de um disparo para o vocabulário único do filtro e
+ * do badge (os valores crus variam: 'processing', 'pausado', 'concluido',
+ * 'pendente'...). Status desconhecido retorna null e é ignorado.
  */
-export function statusDoGrupo(
-  disparos: Array<{ status?: string }>,
-): 'running' | 'failed' | 'paused' | 'rascunho' | 'completed' | 'cancelled' | null {
-  const lista = disparos || [];
-  if (lista.length === 0) return null;
-  const tem = (xs: string[]) => lista.some((d) => xs.includes(d.status || ''));
-  if (tem(['running', 'processing'])) return 'running';
-  if (tem(['failed'])) return 'failed';
-  if (tem(['paused', 'pausado'])) return 'paused';
-  if (tem(['rascunho', 'pending', 'pendente'])) return 'rascunho';
-  if (tem(['completed', 'concluido', 'enviado'])) return 'completed';
-  if (tem(['cancelled', 'cancelado'])) return 'cancelled';
+export type StatusDisparo =
+  | 'running'
+  | 'failed'
+  | 'paused'
+  | 'rascunho'
+  | 'completed'
+  | 'cancelled';
+
+export function normalizarStatusDisparo(status?: string): StatusDisparo | null {
+  const s = status || '';
+  if (['running', 'processing'].includes(s)) return 'running';
+  if (s === 'failed') return 'failed';
+  if (['paused', 'pausado'].includes(s)) return 'paused';
+  if (['rascunho', 'pending', 'pendente'].includes(s)) return 'rascunho';
+  if (['completed', 'concluido', 'enviado'].includes(s)) return 'completed';
+  if (['cancelled', 'cancelado'].includes(s)) return 'cancelled';
   return null;
 }
 
-/** FASE 1 (08/12) — badge do cartão: status derivado, com fallback para o da campanha. */
-export function statusDoCartao(disparos: Array<{ status?: string }>, fallback: string): string {
-  return statusDoGrupo(disparos) || fallback;
+/**
+ * FASE 1 (08/12) — status do GRUPO para o filtro e as contagens, a partir
+ * dos disparos, com prioridade para o que precisa de atenção: rodando >
+ * falhou > pausado > rascunho > concluído > cancelado. O filtro usa essa
+ * derivação para continuar encontrando os grupos com falhas, mesmo quando
+ * o cartão não exibe badge (ver `statusDoCartao`). Grupo vazio retorna
+ * null — o filtro usa o status da campanha.
+ */
+export function statusDoGrupo(
+  disparos: Array<{ status?: string }>,
+): StatusDisparo | null {
+  const lista = disparos || [];
+  if (lista.length === 0) return null;
+  const norm = lista.map((d) => normalizarStatusDisparo(d.status));
+  const tem = (s: StatusDisparo) => norm.includes(s);
+  if (tem('running')) return 'running';
+  if (tem('failed')) return 'failed';
+  if (tem('paused')) return 'paused';
+  if (tem('rascunho')) return 'rascunho';
+  if (tem('completed')) return 'completed';
+  if (tem('cancelled')) return 'cancelled';
+  return null;
+}
+
+/**
+ * AJUSTE (08/12, pedido do João) — badge do cartão: SÓ aparece quando
+ * TODOS os disparos do grupo compartilham o mesmo status. Grupo misto
+ * (ex.: concluídos + falhados + pausados, como os avulsos hoje) não mostra
+ * badge — o status de cada disparo continua na tabela do detalhe, que é
+ * onde ele pertence. Grupo vazio mantém o fallback para o status da campanha.
+ */
+export function statusDoCartao(disparos: Array<{ status?: string }>, fallback: string): string | null {
+  const lista = disparos || [];
+  if (lista.length === 0) return fallback;
+  const unicos = new Set<string>();
+  for (const d of lista) {
+    const n = normalizarStatusDisparo(d.status);
+    if (n) unicos.add(n);
+  }
+  if (unicos.size === 1) return Array.from(unicos)[0];
+  return null;
+}
+
+/**
+ * AJUSTE (08/12) — campanhas que podem receber um remarketing: as
+ * campanhas reais da lista. O grupo virtual "__avulsos" não é uma
+ * campanha de verdade (não tem linha na tabela `campanhas`), então não
+ * aparece no seletor — para ele existe a opção "Sem campanha (avulso)".
+ */
+export function campanhasParaRemarketing(campanhas: Campanha[]): Campanha[] {
+  return (campanhas || []).filter((c) => c.id !== '__avulsos');
 }
 
 /**
@@ -224,6 +271,15 @@ export function CampanhasConteudo({
   // e a vista de nova tentativa (só os disparos parados com falhas).
   const [vistaDisparos, setVistaDisparos] = useState<'lista' | 'nova-tentativa'>('lista');
   const [filtroStatus, setFiltroStatus] = useState<'todos' | 'rascunho' | 'running' | 'completed' | 'failed' | 'paused' | 'cancelled'>('todos');
+  // AJUSTE (08/12) — fluxo próprio de remarketing com escolha de campanha:
+  // o diálogo de remarketing (showRemarketingDialog) não usa as abas do
+  // Novo Disparo; `somenteRemarketing` esconde a lista de abas do corpo e
+  // `escolhendoCampanhaRemarketing` mostra o seletor de campanha antes do
+  // formulário (a campanha escolhida vai para `campanhaSelecionada`, que o
+  // `criarDisparo()` já usa para vincular o disparo).
+  const [showRemarketingDialog, setShowRemarketingDialog] = useState(false);
+  const [somenteRemarketing, setSomenteRemarketing] = useState(false);
+  const [escolhendoCampanhaRemarketing, setEscolhendoCampanhaRemarketing] = useState(false);
   // 19/10 — na tela de Disparo o conteudo ja nasce na aba escolhida
   useEffect(() => {
     if (exibirSomenteCriar) setTipoEnvio(exibirSomenteCriar);
@@ -557,10 +613,13 @@ export function CampanhasConteudo({
   // FASE 1 (08/12) — derivados da organização: lista de nova tentativa,
   // filtro por status e contagem de grupos por status (para o filtro).
   const novaTentativa = useMemo(() => listarNovaTentativa(campanhas), [campanhas]);
+  // AJUSTE (08/12) — o filtro continua usando a derivação por prioridade
+  // (`statusDoGrupo`): um grupo misto com falhas segue aparecendo no
+  // filtro "Falhou", mesmo sem exibir o badge no cartão.
   const campanhasFiltradas = useMemo(() => {
     if (filtroStatus === 'todos') return campanhas;
     return campanhas.filter(
-      (c) => statusDoCartao(c.disparos || [], c.status) === filtroStatus,
+      (c) => (statusDoGrupo(c.disparos || []) || c.status) === filtroStatus,
     );
   }, [campanhas, filtroStatus]);
   const contagemPorStatus = useMemo(() => {
@@ -574,7 +633,7 @@ export function CampanhasConteudo({
       cancelled: 0,
     };
     for (const c of campanhas) {
-      const s = statusDoCartao(c.disparos || [], c.status);
+      const s = statusDoGrupo(c.disparos || []) || c.status;
       if (s in cont) cont[s] += 1;
     }
     return cont;
@@ -966,6 +1025,9 @@ export function CampanhasConteudo({
 
   const resetarDialog = () => {
     setShowDisparoDialog(false);
+    setShowRemarketingDialog(false);
+    setSomenteRemarketing(false);
+    setEscolhendoCampanhaRemarketing(false);
     setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '', meta: 0 });
     setDisparoImage(null);
     setFluxoSteps([]);
@@ -977,10 +1039,11 @@ export function CampanhasConteudo({
   };
 
   // FASE 1 (08/12) — as três opções da área de Disparos. "Disparo" abre o
-  // mesmo diálogo do antigo botão "+ Novo Disparo"; "Remarketing" abre o
-  // mesmo diálogo já na aba de remarketing (o público é calculado sozinho
-  // pelo efeito de tipoEnvio). "Nova Tentativa" não abre diálogo: troca a
-  // lista pela vista de reenvio (ver vistaDisparos).
+  // diálogo de novo disparo (só Avulso e Em Massa); "Nova Tentativa" não
+  // abre diálogo: troca a lista pela vista de reenvio (ver vistaDisparos).
+  // AJUSTE (08/12) — "Remarketing" abre um fluxo próprio: primeiro o
+  // seletor de campanha, depois o formulário de remarketing para aquela
+  // campanha (o público é calculado sozinho pelo efeito de tipoEnvio).
   const abrirNovoDisparo = () => {
     setCampanhaSelecionada(null);
     resetarDialog();
@@ -990,7 +1053,9 @@ export function CampanhasConteudo({
     setCampanhaSelecionada(null);
     resetarDialog();
     setTipoEnvio('remarketing');
-    setShowDisparoDialog(true);
+    setSomenteRemarketing(true);
+    setEscolhendoCampanhaRemarketing(true);
+    setShowRemarketingDialog(true);
   };
 
   const enviarDisparo = async (disparoId: string) => {
@@ -1135,9 +1200,13 @@ export function CampanhasConteudo({
           ) : (
             <DialogHeader>
               <DialogTitle className="text-white">
-                {campanhaSelecionada
-                  ? `Criar Disparo - ${campanhaSelecionada.nome}`
-                  : "Novo Disparo"}
+                {somenteRemarketing
+                  ? (campanhaSelecionada
+                    ? `Remarketing - ${campanhaSelecionada.nome}`
+                    : 'Remarketing')
+                  : campanhaSelecionada
+                    ? `Criar Disparo - ${campanhaSelecionada.nome}`
+                    : "Novo Disparo"}
               </DialogTitle>
             </DialogHeader>
           )
@@ -1154,15 +1223,18 @@ export function CampanhasConteudo({
             {/* 19/10 — na tela de Disparo as abas ficam no topo (bulk):
                 aqui dentro escondemos a cópia (o conteúdo já nasce na aba
                 certa via exibirSomenteCriar) */}
-            <TabsList className={exibirSomenteCriar ? 'hidden' : 'bg-gray-700 w-full'}>
+            {/* AJUSTE (08/12) — o Remarketing saiu do diálogo de Novo
+                Disparo (tem fluxo próprio com escolha de campanha). As abas
+                ficam escondidas no modo embutido (exibirSomenteCriar) e no
+                diálogo de remarketing (somenteRemarketing) — nesses dois o
+                conteúdo já nasce no tipo certo. O TabsContent de remarketing
+                continua existindo: é ele que os dois modos renderizam. */}
+            <TabsList className={exibirSomenteCriar || somenteRemarketing ? 'hidden' : 'bg-gray-700 w-full'}>
               <TabsTrigger value="avulso" className="flex-1 data-[state=active]:bg-emerald-600">
                 <Send className="h-4 w-4 mr-2" /> Avulso
               </TabsTrigger>
               <TabsTrigger value="massa" className="flex-1 data-[state=active]:bg-emerald-600">
                 <FileSpreadsheet className="h-4 w-4 mr-2" /> Em Massa
-              </TabsTrigger>
-              <TabsTrigger value="remarketing" className="flex-1 data-[state=active]:bg-emerald-600">
-                <RefreshCw className="h-4 w-4 mr-2" /> Remarketing
               </TabsTrigger>
             </TabsList>
 
@@ -1665,7 +1737,12 @@ export function CampanhasConteudo({
 
               {/* RESUMO */}
               <div className="bg-gray-700/50 rounded-lg p-4">
-                <p className="text-gray-300 text-sm"><strong>Vinculado à campanha:</strong> {campanhaSelecionada?.nome}</p>
+                <p className="text-gray-300 text-sm"><strong>Vinculado à campanha:</strong> {campanhaSelecionada?.nome || 'Sem campanha (avulso)'}</p>
+                {somenteRemarketing && (
+                  <Button size="sm" variant="ghost" onClick={() => setEscolhendoCampanhaRemarketing(true)} className="text-gray-300 hover:text-white px-0 h-6">
+                    Trocar campanha
+                  </Button>
+                )}
                 {tipoEnvio === 'remarketing' && publicoRemarketing && (
                   <p className="text-emerald-400 text-sm mt-1">
                     <strong>{publicoRemarketing.contatos.length}</strong> conversa(s) sem resposta serão retomadas
@@ -1754,7 +1831,7 @@ export function CampanhasConteudo({
             <RefreshCw className="h-5 w-5 text-emerald-400" /> Remarketing
           </span>
           <span className="block text-gray-400 text-sm mt-1">
-            Retomar conversas sem resposta há 24h
+            Escolher a campanha e retomar conversas sem resposta há 24h
           </span>
         </button>
       </div>
@@ -1878,6 +1955,9 @@ export function CampanhasConteudo({
               campanhasFiltradas.map((campanha) => {
             const stats = getCampanhaStats(campanha);
             const aberto = !!campanhaModal && campanhaModal.id === campanha.id;
+            // AJUSTE (08/12) — badge só quando o grupo é uniforme; grupo
+            // misto não mostra badge (statusDoCartao retorna null).
+            const badgeStatus = statusDoCartao(campanha.disparos || [], campanha.status);
             return (
               <Card key={campanha.id} className="bg-gray-800/50 border-gray-700">
                 <CardHeader className="cursor-pointer hover:bg-gray-700/30 transition-colors" onClick={() => {
@@ -1900,7 +1980,7 @@ export function CampanhasConteudo({
                         <p className="text-white font-semibold">{stats.totalDisparos} disparos</p>
                         <p className="text-gray-400 text-sm">{stats.totalEnviados} mensagens</p>
                       </div>
-                      {getStatusBadge(statusDoCartao(campanha.disparos || [], campanha.status))}
+                      {badgeStatus ? getStatusBadge(badgeStatus) : null}
                       <span className="text-xs text-gray-500">ver detalhes</span>
                       {aberto ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
                     </div>
@@ -1919,7 +1999,7 @@ export function CampanhasConteudo({
                         <h3 className="text-white font-medium">Disparos desta Campanha</h3>
                         <div className="flex gap-2">
                           {campanha.id !== '__avulsos' && (
-                            <Button size="sm" onClick={(e) => { e.stopPropagation(); setCampanhaSelecionada(campanha); setShowDisparoDialog(true); }} className="bg-emerald-600 hover:bg-emerald-700">
+                            <Button size="sm" onClick={(e) => { e.stopPropagation(); setCampanhaSelecionada(campanha); setTipoEnvio('avulso'); setSomenteRemarketing(false); setShowDisparoDialog(true); }} className="bg-emerald-600 hover:bg-emerald-700">
                               <Plus className="h-4 w-4 mr-1" /> Novo Disparo
                             </Button>
                           )}
@@ -2339,6 +2419,58 @@ export function CampanhasConteudo({
           onPointerDownOutside={(e) => e.preventDefault()}
         >
           {criarDisparoCorpo}
+        </DialogContent>
+      </Dialog>
+
+      {/* AJUSTE (08/12) — diálogo próprio de remarketing com escolha de
+          campanha. Passo 1: escolher em qual campanha fazer o remarketing
+          (ou "Sem campanha"). Passo 2: o mesmo corpo de criação, já no
+          tipo remarketing e com a lista de abas escondida — o disparo
+          criado fica vinculado à campanha escolhida via
+          `campanhaSelecionada`, como no "Novo Disparo" de dentro do
+          detalhe. O público é calculado sozinho pelo efeito de tipoEnvio. */}
+      <Dialog open={showRemarketingDialog} onOpenChange={(open) => { if (!open) resetarDialog(); else setShowRemarketingDialog(true); }}>
+        <DialogContent
+          className="bg-gray-800 border-gray-700 max-w-3xl max-h-[90vh] overflow-y-auto"
+          onPointerDownOutside={(e) => e.preventDefault()}
+        >
+          {escolhendoCampanhaRemarketing ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="text-white">Remarketing — escolher campanha</DialogTitle>
+              </DialogHeader>
+              <p className="text-gray-400 text-sm">
+                Em qual campanha você quer retomar as conversas sem resposta há 24h?
+              </p>
+              <div className="space-y-2 mt-4">
+                {campanhasParaRemarketing(campanhas).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => { setCampanhaSelecionada(c); setEscolhendoCampanhaRemarketing(false); }}
+                    className="w-full text-left bg-gray-800/50 border border-gray-700 rounded-lg p-4 hover:bg-gray-700/30 transition-colors"
+                  >
+                    <span className="block text-white font-semibold">{c.nome}</span>
+                    <span className="block text-gray-400 text-sm mt-1">
+                      {c.descricao || 'Sem descrição'} — {getCampanhaStats(c).totalDisparos} disparos
+                    </span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => { setCampanhaSelecionada(null); setEscolhendoCampanhaRemarketing(false); }}
+                  className="w-full text-left bg-gray-800/50 border border-gray-700 rounded-lg p-4 hover:bg-gray-700/30 transition-colors"
+                >
+                  <span className="block text-white font-semibold">Sem campanha (avulso)</span>
+                  <span className="block text-gray-400 text-sm mt-1">
+                    O disparo fica fora de uma campanha
+                  </span>
+                </button>
+              </div>
+            </>
+          ) : (
+            criarDisparoCorpo
+          )}
         </DialogContent>
       </Dialog>
     </div>

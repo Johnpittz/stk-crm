@@ -3,13 +3,18 @@
  * passa a refletir os disparos do grupo, a "Disparos Diretos" some da
  * lista (os disparos dela viram avulsos) e a Nova Tentativa lista só os
  * disparos parados com falhas.
+ * AJUSTE (08/12) — o badge só aparece quando o grupo é uniforme (grupo
+ * misto não mostra badge); o Remarketing sai do diálogo de Novo Disparo e
+ * ganha fluxo próprio com escolha de campanha.
  */
 import { describe, it, expect } from "vitest";
 import {
   statusDoGrupo,
   statusDoCartao,
+  normalizarStatusDisparo,
   organizarCampanhas,
   listarNovaTentativa,
+  campanhasParaRemarketing,
 } from "./campanhas-conteudo";
 
 const disparo = (over: any = {}): any => ({
@@ -58,6 +63,16 @@ describe("statusDoGrupo — badge do cartão reflete os disparos", () => {
     ).toBe("failed");
   });
 
+  it("grupo misto com falha continua 'failed' para o filtro", () => {
+    expect(
+      statusDoGrupo([
+        disparo({ status: "completed" }),
+        disparo({ status: "failed" }),
+        disparo({ status: "paused" }),
+      ]),
+    ).toBe("failed");
+  });
+
   it("pausado, rascunho, concluído e cancelado", () => {
     expect(statusDoGrupo([disparo({ status: "paused" })])).toBe("paused");
     expect(statusDoGrupo([disparo({ status: "rascunho" })])).toBe("rascunho");
@@ -81,15 +96,73 @@ describe("statusDoGrupo — badge do cartão reflete os disparos", () => {
   });
 });
 
-describe("statusDoCartao — fallback para o status da campanha", () => {
+describe("statusDoCartao — badge só quando o grupo é uniforme", () => {
   it("usa o status da campanha quando o grupo está vazio", () => {
     expect(statusDoCartao([], "agendada")).toBe("agendada");
   });
 
-  it("prefere o status derivado dos disparos", () => {
+  it("mostra o status quando todos os disparos são iguais", () => {
+    expect(
+      statusDoCartao(
+        [disparo({ status: "completed" }), disparo({ status: "concluido" })],
+        "em_andamento",
+      ),
+    ).toBe("completed");
     expect(
       statusDoCartao([disparo({ status: "failed" })], "em_andamento"),
     ).toBe("failed");
+  });
+
+  it("grupo misto não mostra badge (null) — caso real dos avulsos", () => {
+    expect(
+      statusDoCartao(
+        [
+          disparo({ status: "completed" }),
+          disparo({ status: "failed" }),
+          disparo({ status: "paused" }),
+        ],
+        "em_andamento",
+      ),
+    ).toBeNull();
+  });
+
+  it("status desconhecido sozinho não vira badge", () => {
+    expect(
+      statusDoCartao([disparo({ status: "esquisito" })], "em_andamento"),
+    ).toBeNull();
+  });
+});
+
+describe("campanhasParaRemarketing — seletor do fluxo de remarketing", () => {
+  it("exclui o grupo virtual __avulsos e mantém as campanhas reais", () => {
+    const avulsos = campanha({
+      id: "__avulsos",
+      nome: "Disparos avulsos (sem campanha)",
+    });
+    const reais = campanha({ id: "c-gd", nome: "GD 30%" });
+    expect(
+      campanhasParaRemarketing([avulsos, reais]).map((c) => c.nome),
+    ).toEqual(["GD 30%"]);
+  });
+
+  it("lista vazia quando só há avulsos", () => {
+    const avulsos = campanha({
+      id: "__avulsos",
+      nome: "Disparos avulsos (sem campanha)",
+    });
+    expect(campanhasParaRemarketing([avulsos])).toEqual([]);
+  });
+});
+
+describe("normalizarStatusDisparo — vocabulário único", () => {
+  it("mapeia as variações para o status canônico", () => {
+    expect(normalizarStatusDisparo("processing")).toBe("running");
+    expect(normalizarStatusDisparo("pausado")).toBe("paused");
+    expect(normalizarStatusDisparo("concluido")).toBe("completed");
+    expect(normalizarStatusDisparo("pendente")).toBe("rascunho");
+    expect(normalizarStatusDisparo("cancelado")).toBe("cancelled");
+    expect(normalizarStatusDisparo("esquisito")).toBeNull();
+    expect(normalizarStatusDisparo(undefined)).toBeNull();
   });
 });
 
