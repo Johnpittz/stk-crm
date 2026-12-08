@@ -10,7 +10,8 @@
  *
  * AGORA: as seções viram NAVEGAÇÃO em abas, na ordem do documento:
  *   1. Visão Geral   → indicadores + painel de envios (BulkSender)
- *   2. Disparos      → histórico + botão "Novo Disparo" (CampanhasConteudo)
+ *   2. Disparos      → histórico + três opções: Disparo, Nova Tentativa e
+ *                       Remarketing (CampanhasConteudo)
  *   3. Relatórios    → RelatoriosConteudo
  *   4. Configurações → sessões WhatsApp pareadas (novo)
  *

@@ -83,6 +83,99 @@ export function podeReenviar(disparo: { status?: string; failed?: number }): boo
 }
 
 /**
+ * FASE 1 (08/12) — status do CARTÃO a partir dos disparos do grupo.
+ *
+ * Antes o badge mostrava `campanha.status` (o status do agrupador), que
+ * quase nunca refletia o que estava acontecendo nos disparos — um grupo
+ * com disparos falhados aparecia como "Em Andamento". Agora o badge é
+ * derivado dos disparos, com prioridade para o que precisa de atenção:
+ * rodando > falhou > pausado > rascunho > concluído > cancelado.
+ * Grupo vazio retorna null — o cartão usa o status da campanha.
+ */
+export function statusDoGrupo(
+  disparos: Array<{ status?: string }>,
+): 'running' | 'failed' | 'paused' | 'rascunho' | 'completed' | 'cancelled' | null {
+  const lista = disparos || [];
+  if (lista.length === 0) return null;
+  const tem = (xs: string[]) => lista.some((d) => xs.includes(d.status || ''));
+  if (tem(['running', 'processing'])) return 'running';
+  if (tem(['failed'])) return 'failed';
+  if (tem(['paused', 'pausado'])) return 'paused';
+  if (tem(['rascunho', 'pending', 'pendente'])) return 'rascunho';
+  if (tem(['completed', 'concluido', 'enviado'])) return 'completed';
+  if (tem(['cancelled', 'cancelado'])) return 'cancelled';
+  return null;
+}
+
+/** FASE 1 (08/12) — badge do cartão: status derivado, com fallback para o da campanha. */
+export function statusDoCartao(disparos: Array<{ status?: string }>, fallback: string): string {
+  return statusDoGrupo(disparos) || fallback;
+}
+
+/**
+ * FASE 1 (08/12) — Nova Tentativa: todos os disparos parados com falhas,
+ * de todos os grupos, com o nome do grupo junto para dar contexto.
+ * Reaproveita `podeReenviar` — a mesma regra do botão dentro do detalhe.
+ */
+export function listarNovaTentativa(
+  campanhas: Array<{ nome?: string; disparos?: Disparo[] }>,
+): Array<{ campanhaNome: string; disparo: Disparo }> {
+  const out: Array<{ campanhaNome: string; disparo: Disparo }> = [];
+  for (const c of campanhas || []) {
+    for (const d of c.disparos || []) {
+      if (podeReenviar(d)) out.push({ campanhaNome: c.nome || '', disparo: d });
+    }
+  }
+  return out;
+}
+
+/**
+ * FASE 1 (08/12) — a campanha "Disparos Diretos" é técnica: o
+ * `criarDisparo()` a cria sozinha quando nenhum grupo é escolhido, para a
+ * criação nunca travar. Ela não é campanha de negócio, então some da
+ * lista — e os disparos dela passam a aparecer dentro do grupo
+ * "Disparos avulsos (sem campanha)", que já é o lugar dos disparos feitos
+ * direto na tela de Disparo. Nada muda no banco nem na criação.
+ */
+export function organizarCampanhas(
+  campanhasComDisparos: Campanha[],
+  avulsos: Disparo[],
+): Campanha[] {
+  const diretos = (campanhasComDisparos || []).find(
+    (c) => (c.nome || '').trim() === 'Disparos Diretos',
+  );
+  const demais = (campanhasComDisparos || []).filter(
+    (c) => (c.nome || '').trim() !== 'Disparos Diretos',
+  );
+  const avulsosTodos = [...(avulsos || []), ...(diretos?.disparos || [])].sort(
+    (a, b) =>
+      new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime(),
+  );
+  if (avulsosTodos.length === 0) return demais;
+  return [
+    {
+      id: '__avulsos',
+      nome: 'Disparos avulsos (sem campanha)',
+      descricao: 'Feitos direto na tela de Disparo, fora de uma campanha',
+      status: 'em_andamento',
+      disparos: avulsosTodos,
+    } as any,
+    ...demais,
+  ];
+}
+
+/** FASE 1 (08/12) — filtro por status da lista de Disparos. */
+export const FILTROS_STATUS = [
+  { valor: 'todos', rotulo: 'Todos' },
+  { valor: 'rascunho', rotulo: 'Rascunho' },
+  { valor: 'running', rotulo: 'Em andamento' },
+  { valor: 'completed', rotulo: 'Concluído' },
+  { valor: 'failed', rotulo: 'Falhou' },
+  { valor: 'paused', rotulo: 'Pausado' },
+  { valor: 'cancelled', rotulo: 'Cancelado' },
+] as const;
+
+/**
  * Aviso do novo disparo: dizer QUAL campo obrigatório falta.
  *
  * Antes era "Preencha todos os campos obrigatórios" — quem preenche o
@@ -126,6 +219,11 @@ export function CampanhasConteudo({
   const [promocoes, setPromocoes] = useState<any[]>([]);
   const [sending, setSending] = useState(false);
   const [tipoEnvio, setTipoEnvio] = useState<'avulso' | 'massa' | 'remarketing'>('avulso');
+  // FASE 1 (08/12) — organização da área de Disparos: três opções
+  // (Disparo / Nova Tentativa / Remarketing), filtro por status da lista
+  // e a vista de nova tentativa (só os disparos parados com falhas).
+  const [vistaDisparos, setVistaDisparos] = useState<'lista' | 'nova-tentativa'>('lista');
+  const [filtroStatus, setFiltroStatus] = useState<'todos' | 'rascunho' | 'running' | 'completed' | 'failed' | 'paused' | 'cancelled'>('todos');
   // 19/10 — na tela de Disparo o conteudo ja nasce na aba escolhida
   useEffect(() => {
     if (exibirSomenteCriar) setTipoEnvio(exibirSomenteCriar);
@@ -356,20 +454,9 @@ export function CampanhasConteudo({
         .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message')
         .is('campanha_id', null)
         .order('created_at', { ascending: false });
-      setCampanhas(
-        avulsos && avulsos.length > 0
-          ? [
-              {
-                id: '__avulsos',
-                nome: 'Disparos avulsos (sem campanha)',
-                descricao: 'Feitos direto na tela de Disparo, fora de uma campanha',
-                status: 'em_andamento',
-                disparos: avulsos,
-              } as any,
-              ...campanhasComDisparos,
-            ]
-          : campanhasComDisparos
-      );
+      // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
+      // organizarCampanhas): ela é técnica, não campanha de negócio.
+      setCampanhas(organizarCampanhas(campanhasComDisparos, avulsos || []));
     } catch (error) {
       console.error('Erro ao carregar campanhas:', error);
       toast.error("Não foi possível carregar as campanhas.");
@@ -466,6 +553,32 @@ export function CampanhasConteudo({
       totalFalhas: disparos.reduce((sum, d) => sum + (d.failed || 0), 0)
     };
   };
+
+  // FASE 1 (08/12) — derivados da organização: lista de nova tentativa,
+  // filtro por status e contagem de grupos por status (para o filtro).
+  const novaTentativa = useMemo(() => listarNovaTentativa(campanhas), [campanhas]);
+  const campanhasFiltradas = useMemo(() => {
+    if (filtroStatus === 'todos') return campanhas;
+    return campanhas.filter(
+      (c) => statusDoCartao(c.disparos || [], c.status) === filtroStatus,
+    );
+  }, [campanhas, filtroStatus]);
+  const contagemPorStatus = useMemo(() => {
+    const cont: Record<string, number> = {
+      todos: campanhas.length,
+      rascunho: 0,
+      running: 0,
+      completed: 0,
+      failed: 0,
+      paused: 0,
+      cancelled: 0,
+    };
+    for (const c of campanhas) {
+      const s = statusDoCartao(c.disparos || [], c.status);
+      if (s in cont) cont[s] += 1;
+    }
+    return cont;
+  }, [campanhas]);
 
   // ITEM 8 — abrir o seletor de leads do cadastro
   const abrirEscolherLeads = async () => {
@@ -861,6 +974,23 @@ export function CampanhasConteudo({
     setTipoEnvio('avulso');
     setPublicoRemarketing(null);
     setCarregandoPublico(false);
+  };
+
+  // FASE 1 (08/12) — as três opções da área de Disparos. "Disparo" abre o
+  // mesmo diálogo do antigo botão "+ Novo Disparo"; "Remarketing" abre o
+  // mesmo diálogo já na aba de remarketing (o público é calculado sozinho
+  // pelo efeito de tipoEnvio). "Nova Tentativa" não abre diálogo: troca a
+  // lista pela vista de reenvio (ver vistaDisparos).
+  const abrirNovoDisparo = () => {
+    setCampanhaSelecionada(null);
+    resetarDialog();
+    setShowDisparoDialog(true);
+  };
+  const abrirRemarketing = () => {
+    setCampanhaSelecionada(null);
+    resetarDialog();
+    setTipoEnvio('remarketing');
+    setShowDisparoDialog(true);
   };
 
   const enviarDisparo = async (disparoId: string) => {
@@ -1577,40 +1707,175 @@ export function CampanhasConteudo({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-white">DISPAROS</h1>
-          <p className="text-gray-400">
-            Gerencie seus disparos e acompanhe o resultado de cada envio.
-          </p>
-        </div>
-        {/* 02/11 (pedido do João): "Nova Campanha" virou "NOVO DISPARO" e
-            abre o formulário de disparo — o form inline da tela Disparo
-            saiu; a campanha "Disparos Diretos" é criada sozinha pelo
-            criarDisparo() quando não há campanha selecionada. */}
-        <Button
-          onClick={() => {
-            setCampanhaSelecionada(null);
-            resetarDialog();
-            setShowDisparoDialog(true);
-          }}
-          className="bg-emerald-600 hover:bg-emerald-700"
-        >
-          <Plus className="h-4 w-4 mr-2" /> Novo Disparo
-        </Button>
+      <div>
+        <h1 className="text-2xl font-bold text-white">DISPAROS</h1>
+        <p className="text-gray-400">
+          Gerencie seus disparos e acompanhe o resultado de cada envio.
+        </p>
       </div>
 
-      <div className="grid gap-4">
-        {campanhas.length === 0 ? (
-          <Card className="bg-gray-800/50 border-gray-700">
-            <CardContent className="flex flex-col items-center justify-center py-12">
-              <Megaphone className="h-12 w-12 text-gray-500 mb-4" />
-              <p className="text-gray-400 text-lg">Nenhuma campanha criada</p>
-              <p className="text-gray-500 text-sm mt-1">Crie sua primeira campanha para começar</p>
-            </CardContent>
-          </Card>
-        ) : (
-          campanhas.map((campanha) => {
+      {/* FASE 1 (08/12) — três opções clicáveis no lugar do antigo botão
+          "+ Novo Disparo": Disparo (criar um novo), Nova Tentativa (os que
+          ficaram para trás) e Remarketing (retomar quem não respondeu). */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <button
+          type="button"
+          onClick={abrirNovoDisparo}
+          className="text-left bg-gray-800/50 border border-gray-700 rounded-lg p-4 hover:bg-gray-700/30 transition-colors"
+        >
+          <span className="flex items-center gap-2 text-white font-semibold">
+            <Send className="h-5 w-5 text-emerald-400" /> Disparo
+          </span>
+          <span className="block text-gray-400 text-sm mt-1">
+            Fazer um novo disparo avulso ou em massa
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setVistaDisparos('nova-tentativa')}
+          className={`text-left bg-gray-800/50 border rounded-lg p-4 hover:bg-gray-700/30 transition-colors ${vistaDisparos === 'nova-tentativa' ? 'border-amber-500' : 'border-gray-700'}`}
+        >
+          <span className="flex items-center gap-2 text-white font-semibold">
+            <RotateCcw className="h-5 w-5 text-amber-400" /> Nova Tentativa
+            <Badge className="bg-amber-600 text-amber-100 ml-1">{novaTentativa.length}</Badge>
+          </span>
+          <span className="block text-gray-400 text-sm mt-1">
+            {novaTentativa.length === 0
+              ? 'Nenhum disparo esperando nova tentativa'
+              : `${novaTentativa.length} disparo${novaTentativa.length > 1 ? 's' : ''} com falhas esperando reenvio`}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={abrirRemarketing}
+          className="text-left bg-gray-800/50 border border-gray-700 rounded-lg p-4 hover:bg-gray-700/30 transition-colors"
+        >
+          <span className="flex items-center gap-2 text-white font-semibold">
+            <RefreshCw className="h-5 w-5 text-emerald-400" /> Remarketing
+          </span>
+          <span className="block text-gray-400 text-sm mt-1">
+            Retomar conversas sem resposta há 24h
+          </span>
+        </button>
+      </div>
+
+      {vistaDisparos === 'nova-tentativa' ? (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-white">Nova Tentativa</h2>
+              <p className="text-gray-400 text-sm">
+                Disparos parados com falhas — o reenvio manda só para quem não recebeu.
+              </p>
+            </div>
+            <Button variant="ghost" onClick={() => setVistaDisparos('lista')} className="text-gray-300 hover:text-white">
+              ← Voltar para Disparos
+            </Button>
+          </div>
+          {novaTentativa.length === 0 ? (
+            <Card className="bg-gray-800/50 border-gray-700">
+              <CardContent className="flex flex-col items-center justify-center py-12">
+                <RotateCcw className="h-12 w-12 text-gray-500 mb-4" />
+                <p className="text-gray-400 text-lg">Nenhum disparo esperando nova tentativa</p>
+                <p className="text-gray-500 text-sm mt-1">Quando um disparo parar com falhas, ele aparece aqui</p>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="bg-gray-800/50 border-gray-700">
+              <CardContent className="p-0 overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-gray-700">
+                      <TableHead className="text-gray-300">Nome</TableHead>
+                      <TableHead className="text-gray-300">Campanha</TableHead>
+                      <TableHead className="text-gray-300">Número de origem</TableHead>
+                      <TableHead className="text-gray-300">Contatos</TableHead>
+                      <TableHead className="text-gray-300">Enviados</TableHead>
+                      <TableHead className="text-gray-300">Falhas</TableHead>
+                      <TableHead className="text-gray-300">Erro</TableHead>
+                      <TableHead className="text-gray-300">Ações</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {novaTentativa.map(({ campanhaNome, disparo }) => (
+                      <TableRow key={disparo.id} className="border-gray-700">
+                        <TableCell className="text-white font-medium cursor-pointer hover:text-emerald-400 transition-colors" onClick={() => abrirDetalheDisparo(disparo)}>
+                          {disparo.name}
+                          {disparo.tipo === 'remarketing' && (
+                            <span className="ml-2 inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 align-middle">
+                              Remarketing
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-gray-300">{campanhaNome}</TableCell>
+                        <TableCell className="text-gray-300 whitespace-nowrap">
+                          {(() => {
+                            const origem = numeroDeOrigem(mapaNumeros, disparo.instancia);
+                            return origem ? `📞 ${origem}` : <span className="text-gray-500">-</span>;
+                          })()}
+                        </TableCell>
+                        <TableCell className="text-gray-300">{Array.isArray(disparo.numbers) ? disparo.numbers.length - (typeof disparo.numbers[0] === 'string' ? 1 : 0) : 1}</TableCell>
+                        <TableCell className="text-gray-300">{disparo.sent || 0}</TableCell>
+                        <TableCell className="text-red-400">{disparo.failed || 0}</TableCell>
+                        <TableCell className="text-gray-400 text-xs max-w-[150px] truncate" title={disparo.error_log || ''}>
+                          {disparo.error_log ? (
+                            <span className="text-red-400">{disparo.error_log.substring(0, 50)}{disparo.error_log.length > 50 ? '...' : ''}</span>
+                          ) : (
+                            <span className="text-gray-500">-</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Button size="sm" onClick={() => reenviarDisparo(disparo.id)} disabled={sending} className="bg-amber-600 hover:bg-amber-700 text-white">
+                            <RotateCcw className="h-4 w-4 mr-1" /> Reenviar
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      ) : (
+        <>
+          {/* FASE 1 (08/12) — filtro por status: a lista misturava rascunho,
+              em andamento, concluído e falhado sem distinção. */}
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar disparos por status">
+            {FILTROS_STATUS.map((f) => (
+              <Button
+                key={f.valor}
+                size="sm"
+                variant={filtroStatus === f.valor ? 'default' : 'outline'}
+                onClick={() => setFiltroStatus(f.valor)}
+                className={filtroStatus === f.valor ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+              >
+                {f.rotulo} ({contagemPorStatus[f.valor] ?? 0})
+              </Button>
+            ))}
+          </div>
+
+          <div className="grid gap-4">
+            {campanhas.length === 0 ? (
+              <Card className="bg-gray-800/50 border-gray-700">
+                <CardContent className="flex flex-col items-center justify-center py-12">
+                  <Megaphone className="h-12 w-12 text-gray-500 mb-4" />
+                  <p className="text-gray-400 text-lg">Nenhuma campanha criada</p>
+                  <p className="text-gray-500 text-sm mt-1">Crie sua primeira campanha para começar</p>
+                </CardContent>
+              </Card>
+            ) : campanhasFiltradas.length === 0 ? (
+              <Card className="bg-gray-800/50 border-gray-700">
+                <CardContent className="flex flex-col items-center justify-center py-12">
+                  <p className="text-gray-400 text-lg">Nenhum grupo com esse status</p>
+                  <p className="text-gray-500 text-sm mt-1">Troque o filtro ou limpe para ver todos os disparos</p>
+                  <Button size="sm" variant="outline" onClick={() => setFiltroStatus('todos')} className="mt-4 border-gray-600 text-gray-300 hover:text-white">
+                    Limpar filtro
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : (
+              campanhasFiltradas.map((campanha) => {
             const stats = getCampanhaStats(campanha);
             const aberto = !!campanhaModal && campanhaModal.id === campanha.id;
             return (
@@ -1635,7 +1900,7 @@ export function CampanhasConteudo({
                         <p className="text-white font-semibold">{stats.totalDisparos} disparos</p>
                         <p className="text-gray-400 text-sm">{stats.totalEnviados} mensagens</p>
                       </div>
-                      {getStatusBadge(campanha.status)}
+                      {getStatusBadge(statusDoCartao(campanha.disparos || [], campanha.status))}
                       <span className="text-xs text-gray-500">ver detalhes</span>
                       {aberto ? <ChevronUp className="h-5 w-5 text-gray-400" /> : <ChevronDown className="h-5 w-5 text-gray-400" />}
                     </div>
@@ -1851,6 +2116,8 @@ export function CampanhasConteudo({
           })
         )}
       </div>
+        </>
+      )}
 
       {/* Dialog de Detalhes do Disparo */}
       <Dialog open={!!detalheDisparo} onOpenChange={(open) => { if (!open) setDetalheDisparo(null); }}>
