@@ -62,7 +62,7 @@ function promo(parcial: Record<string, any> = {}) {
     valor: 25,
     data_inicio: "2026-01-01",
     data_fim: "2026-12-31",
-    produto: { id: "prod-1", nome: "Inversor 5kW", preco_venda: 3500, marca: "WEG" },
+    produto: { id: "prod-1", nome: "Inversor 5kW", preco: 3500, categoria: "Inversores" },
     produto_id: "prod-1",
     total_clientes: 12,
     ...parcial,

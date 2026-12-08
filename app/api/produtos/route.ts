@@ -100,21 +100,17 @@ export async function GET(request: NextRequest) {
     if (busca) {
       // Escapa caracteres curinga do SQL para prevenir injeção
       const buscaLimpa = busca.replace(/%/g, '\\%').replace(/_/g, '\\_')
-      query = query.or(`nome.ilike.%${buscaLimpa}%,codigo_erp.ilike.%${buscaLimpa}%,sku.ilike.%${buscaLimpa}%`)
+      query = query.or(`nome.ilike.%${buscaLimpa}%,descricao.ilike.%${buscaLimpa}%`)
     }
 
-    if (status) {
-      query = query.eq('status_produto', status)
-    }
-
+    // Sem filtro de status: a coluna `status_produto` não existe na tabela
+    // `produtos` (só id, nome, descricao, preco, estoque, categoria, ativo).
+    // O endpoint /api/produtos/filtros não retorna mais opções de status.
     if (categoria) {
-      query = query.eq('categoria_nome', categoria)
+      query = query.eq('categoria', categoria)
     }
 
-    if (marca) {
-      query = query.eq('marca', marca)
-    }
-
+    // Sem filtro de marca: a coluna `marca` não existe na tabela `produtos`.
     const { data: produtos, error, count } = await query
       .order('nome', { ascending: true })
       .range(offset, offset + limite - 1)

@@ -49,10 +49,8 @@ interface Promocao {
   produto: {
     id: string;
     nome: string;
-    codigo_erp: string | null;
-    preco_venda: number | null;
-    marca: string | null;
-    categoria_nome: string | null;
+    preco: number | null;
+    categoria: string | null;
   } | null;
   criador: {
     nome_completo: string;
@@ -232,8 +230,8 @@ export function PromocoesTab() {
                 cliente.ultima_compra
               ).toLocaleDateString("pt-BR")}. Total gasto: R$ ${cliente.valor_total_gasto.toFixed(2)}`,
               valor_estimado: promo.tipo_promocao === "desconto_percentual"
-                ? (promo.produto?.preco_venda || 0) * (1 - promo.valor / 100)
-                : promo.produto?.preco_venda || null,
+                ? (promo.produto?.preco || 0) * (1 - promo.valor / 100)
+                : promo.produto?.preco || null,
               probabilidade: 70,
               contexto: {
                 promocao_id: promo.id,
@@ -455,9 +453,7 @@ export function PromocoesTab() {
                         {promo.produto.nome}
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        {promo.produto.codigo_erp}
-                        {promo.produto.marca &&
-                          ` • ${promo.produto.marca}`}
+                        {promo.produto.categoria || "—"}
                       </p>
                     </div>
                   </div>
@@ -506,17 +502,17 @@ export function PromocoesTab() {
                 </div>
 
                 {/* Preço referência */}
-                {promo.produto?.preco_venda && (
+                {promo.produto?.preco && (
                   <div className="text-xs text-slate-500">
                     Preço base:{" "}
                     <span className="font-medium">
-                      {formatCurrency(promo.produto.preco_venda)}
+                      {formatCurrency(promo.produto.preco)}
                     </span>
                     {promo.tipo_promocao === "desconto_percentual" && (
                       <span className="text-green-600 ml-1">
                         →{" "}
                         {formatCurrency(
-                          promo.produto.preco_venda *
+                          promo.produto.preco *
                             (1 - promo.valor / 100)
                         )}
                       </span>

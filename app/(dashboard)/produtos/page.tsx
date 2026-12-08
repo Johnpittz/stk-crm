@@ -10,7 +10,6 @@ import {
   ChevronRight,
   AlertTriangle,
   CheckCircle2,
-  XCircle,
   Boxes,
   Plus,
   Pencil,
@@ -31,21 +30,13 @@ import { createClient } from "@/lib/supabase/client";
 
 interface Produto {
   id: string;
-  codigo_erp: string;
-  sku: string;
   nome: string;
   descricao: string | null;
-  preco_custo: number | null;
-  preco_venda: number | null;
+  /** Coluna REAL de preço — `preco_venda` não existe na tabela `produtos`. */
+  preco: number | null;
+  estoque: number | null;
+  categoria: string | null;
   ativo: boolean;
-  marca?: string | null;
-  categoria_nome?: string | null;
-  status_produto?: string | null;
-  referencia?: string | null;
-  colecao?: string | null;
-  fornecedor?: string | null;
-  bloqueia_venda?: boolean;
-  bloqueia_pedido?: boolean;
   created_at: string;
 }
 
@@ -183,7 +174,7 @@ export default function ProdutosPage() {
     setEditandoProduto(produto);
     setFormNome(produto.nome);
     setFormDescricao(produto.descricao || "");
-    setFormCategoria(produto.categoria_nome || "");
+    setFormCategoria(produto.categoria || "");
     setFormPreco("");
     setFormAtivo(produto.ativo);
     setFormErro(null);
@@ -246,8 +237,9 @@ export default function ProdutosPage() {
   const stats = {
     total: total,
     ativos: produtos.filter(p => p.ativo).length,
-    bloqueados: produtos.filter(p => p.bloqueia_venda || p.bloqueia_pedido).length,
-    sem_preco: produtos.filter(p => !p.preco_venda || p.preco_venda === 0).length,
+    // Sem card "Bloqueados": as colunas `bloqueia_venda`/`bloqueia_pedido`
+    // não existem na tabela `produtos`.
+    sem_preco: produtos.filter(p => !p.preco || p.preco === 0).length,
   };
 
   const totalPaginas = Math.ceil(total / limite);
@@ -256,7 +248,7 @@ export default function ProdutosPage() {
   return (
     <div className="space-y-6">
       {/* Stats */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card>
           <CardContent className="p-6">
             <div className="flex items-center justify-between">
@@ -280,20 +272,6 @@ export default function ProdutosPage() {
               </div>
               <div className="h-10 w-10 rounded-full bg-emerald-100 flex items-center justify-center">
                 <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-slate-500">Bloqueados</p>
-                <p className="text-2xl font-bold text-red-600">{stats.bloqueados}</p>
-              </div>
-              <div className="h-10 w-10 rounded-full bg-red-100 flex items-center justify-center">
-                <XCircle className="h-5 w-5 text-red-600" />
               </div>
             </div>
           </CardContent>
@@ -342,7 +320,7 @@ export default function ProdutosPage() {
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <Input
-                placeholder="Buscar por nome, código ou SKU..."
+                placeholder="Buscar por nome ou descrição..."
                 value={busca}
                 onChange={(e) => { setBusca(e.target.value); setOffset(0); }}
                 className="pl-9"
@@ -394,12 +372,9 @@ export default function ProdutosPage() {
             <table className="w-full text-sm">
               <thead className="bg-slate-50 sticky top-0">
                 <tr>
-                  <th className="text-left p-3 font-medium text-slate-600">SKU</th>
                   <th className="text-left p-3 font-medium text-slate-600">Nome</th>
-                  <th className="text-left p-3 font-medium text-slate-600">Marca</th>
                   <th className="text-left p-3 font-medium text-slate-600">Categoria</th>
-                  <th className="text-right p-3 font-medium text-slate-600">Custo</th>
-                  <th className="text-right p-3 font-medium text-slate-600">Preço Venda</th>
+                  <th className="text-right p-3 font-medium text-slate-600">Preço</th>
                   <th className="text-center p-3 font-medium text-slate-600">Status</th>
                   <th className="text-center p-3 font-medium text-slate-600">Ações</th>
                 </tr>
@@ -407,40 +382,29 @@ export default function ProdutosPage() {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center">
+                    <td colSpan={5} className="p-8 text-center">
                       <Loader2 className="h-6 w-6 animate-spin text-slate-400 mx-auto" />
                       <p className="text-slate-500 mt-2">Carregando produtos...</p>
                     </td>
                   </tr>
                 ) : produtos.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center text-slate-500">
+                    <td colSpan={5} className="p-8 text-center text-slate-500">
                       Nenhum produto encontrado
                     </td>
                   </tr>
                 ) : (
                   produtos.map((produto) => (
                     <tr key={produto.id} className="border-t hover:bg-slate-50">
-                      <td className="p-3 font-mono text-sm font-medium text-slate-700">
-                        {produto.codigo_erp || produto.sku || "—"}
-                      </td>
                       <td className="p-3">
                         <div className="font-medium">{produto.nome}</div>
                       </td>
-                      <td className="p-3 text-slate-600">{produto.marca || "—"}</td>
-                      <td className="p-3 text-slate-600">{produto.categoria_nome || "—"}</td>
-                      <td className="p-3 text-right text-slate-600">
-                        {formatCurrency(produto.preco_custo)}
-                      </td>
+                      <td className="p-3 text-slate-600">{produto.categoria || "—"}</td>
                       <td className="p-3 text-right font-medium">
-                        {formatCurrency(produto.preco_venda)}
+                        {formatCurrency(produto.preco)}
                       </td>
                       <td className="p-3 text-center">
-                        {produto.bloqueia_venda || produto.bloqueia_pedido ? (
-                          <Badge variant="destructive" className="text-xs">
-                            Bloqueado
-                          </Badge>
-                        ) : produto.ativo ? (
+                        {produto.ativo ? (
                           <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 text-xs">
                             Ativo
                           </Badge>

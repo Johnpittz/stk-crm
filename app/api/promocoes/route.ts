@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
     .select(
       `
       *,
-      produto:produtos(id, nome, codigo_erp, preco_venda, marca, categoria_nome)
+      produto:produtos(id, nome, preco, categoria)
     `
     )
     .order("created_at", { ascending: false })
@@ -126,7 +126,7 @@ export async function POST(request: NextRequest) {
     .select(
       `
       *,
-      produto:produtos(id, nome, codigo_erp, preco_venda, marca, categoria_nome)
+      produto:produtos(id, nome, preco, categoria)
     `
     )
     .single();

@@ -15,21 +15,21 @@ export async function GET() {
 
     const { data: filtros, error } = await supabase
       .from('produtos')
-      .select('marca, categoria_nome, status_produto')
-      .not('marca', 'is', null)
+      .select('categoria')
+      .not('categoria', 'is', null)
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    const marcas = Array.from(new Set(filtros?.map(p => p.marca).filter(Boolean) || [])).sort()
-    const categorias = Array.from(new Set(filtros?.map(p => p.categoria_nome).filter(Boolean) || [])).sort()
-    const statusList = Array.from(new Set(filtros?.map(p => p.status_produto).filter(Boolean) || [])).sort()
+    const categorias = Array.from(new Set(filtros?.map(p => p.categoria).filter(Boolean) || [])).sort()
 
+    // A tabela `produtos` só tem `categoria` — não existem `marca` nem
+    // `status_produto`. O front só exibe os selects quando a lista não está vazia.
     return NextResponse.json({
-      marcas,
+      marcas: [],
       categorias,
-      status: statusList,
+      status: [],
     })
   } catch (err) {
     console.error('Erro no endpoint de filtros:', err)

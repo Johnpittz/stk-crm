@@ -25,10 +25,8 @@ import { createClient } from "@/lib/supabase/client";
 interface Produto {
   id: string;
   nome: string;
-  codigo_erp: string | null;
-  preco_venda: number | null;
-  marca: string | null;
-  categoria_nome: string | null;
+  preco: number | null;
+  categoria: string | null;
 }
 
 interface ModalNovaPromocaoProps {
@@ -243,10 +241,9 @@ export function ModalNovaPromocao({
                       {produtoSelecionado.nome}
                     </p>
                     <p className="text-xs text-slate-500">
-                      {produtoSelecionado.codigo_erp}
-                      {produtoSelecionado.marca && ` • ${produtoSelecionado.marca}`}
-                      {produtoSelecionado.preco_venda &&
-                        ` • ${formatCurrency(produtoSelecionado.preco_venda)}`}
+                      {produtoSelecionado.categoria || "—"}
+                      {produtoSelecionado.preco &&
+                        ` • ${formatCurrency(produtoSelecionado.preco)}`}
                     </p>
                   </div>
                   <Button
@@ -265,7 +262,7 @@ export function ModalNovaPromocao({
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <Input
                     className="pl-9"
-                    placeholder="Buscar produto por nome ou código..."
+                    placeholder="Buscar produto por nome..."
                     value={buscaProduto}
                     onChange={(e) => setBuscaProduto(e.target.value)}
                   />
@@ -286,9 +283,8 @@ export function ModalNovaPromocao({
                             {p.nome}
                           </p>
                           <p className="text-xs text-slate-500">
-                            {p.codigo_erp}
-                            {p.marca && ` • ${p.marca}`}
-                            {p.preco_venda && ` • ${formatCurrency(p.preco_venda)}`}
+                            {p.categoria || "—"}
+                            {p.preco && ` • ${formatCurrency(p.preco)}`}
                           </p>
                         </button>
                       ))}

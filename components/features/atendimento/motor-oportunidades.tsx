@@ -57,7 +57,7 @@ interface PromocaoOportunidade {
   valor: number;
   data_inicio: string;
   data_fim: string;
-  produto: { id: string; nome: string; preco_venda: number | null; marca: string | null } | null;
+  produto: { id: string; nome: string; preco: number | null; categoria: string | null } | null;
   produto_id: string;
   total_clientes: number;
   clientes?: { cliente_id: string; nome_razao_social: string; telefone: string | null; celular: string | null; total_compras: number; valor_total_gasto: number; ultima_compra: string }[];
