@@ -177,6 +177,9 @@ export interface ResumoRevisao {
   passos: PassoResumoRevisao[];
   mensagemUnica: string | null;
   imagemUnica: string | null;
+  /** FASE 3 — remarketing: de onde vem o público (regra + cortes), para a
+      revisão mostrar não só quantos, mas quem são. Nulo nos outros tipos. */
+  detalhePublico: string | null;
 }
 
 const ROTULOS_TIPO_ENVIO: Record<ResumoRevisao['tipo'], string> = {
@@ -184,6 +187,44 @@ const ROTULOS_TIPO_ENVIO: Record<ResumoRevisao['tipo'], string> = {
   massa: 'Em Massa',
   remarketing: 'Remarketing',
 };
+
+/**
+ * FASE 3 (08/12) — o que é cada opção do Novo Disparo e quando usar.
+ * Só apresentação: as três opções continuam fazendo exatamente o que
+ * faziam — a explicação é o que faltava para o usuário escolher sem
+ * adivinhar. Puro e testado; a UI renderiza via `ExplicacaoTipo`.
+ */
+export const EXPLICACAO_TIPO_ENVIO: Record<
+  ResumoRevisao['tipo'],
+  { titulo: string; texto: string }
+> = {
+  avulso: {
+    titulo: 'Avulso — poucos contatos, disparo rápido',
+    texto:
+      'Digite os números à mão ou cole direto da planilha. Ideal para poucos contatos ou um disparo rápido, sem precisar montar planilha.',
+  },
+  massa: {
+    titulo: 'Em Massa — listas grandes',
+    texto:
+      'Suba uma planilha (.xlsx, .xls ou .csv) ou escolha leads do cadastro. Ideal para listas grandes — cada contato da lista recebe a mensagem.',
+  },
+  remarketing: {
+    titulo: 'Remarketing — retomar quem não respondeu',
+    texto:
+      'Use para reativar clientes que pararam de responder: retoma conversas em que nós falamos por último e o cliente não responde há 24h. Quem pediu para parar ou já recebeu remarketing nos últimos 7 dias fica de fora.',
+  },
+};
+
+/** FASE 3 — o bloco de explicação que cada opção mostra no topo. */
+export function ExplicacaoTipo({ tipo }: { tipo: ResumoRevisao['tipo'] }) {
+  const e = EXPLICACAO_TIPO_ENVIO[tipo];
+  return (
+    <div className="bg-gray-700/30 rounded-lg p-3 border border-gray-600">
+      <p className="text-gray-200 text-sm font-semibold">{e.titulo}</p>
+      <p className="text-gray-400 text-sm mt-1">{e.texto}</p>
+    </div>
+  );
+}
 
 /**
  * FASE 2 (08/12) — o resumo que o modal de revisão mostra antes de
@@ -198,7 +239,15 @@ export function montarResumoRevisao(dados: {
   mapaNumeros: Record<string, string>;
   telefoneAvulso: string;
   contatosImportados: Array<{ nome?: string; telefone?: string }>;
-  publicoRemarketing: { contatos?: any[] } | null;
+  publicoRemarketing: {
+    contatos?: any[];
+    total?: number;
+    janela_horas?: number;
+    nao_rematar_dias?: number;
+    cortes?: { opt_out?: number; recencia?: number };
+    limitado?: boolean;
+    limite?: number;
+  } | null;
   fluxoSteps: Array<{ type: 'text' | 'image'; content?: string; name?: string }>;
   mensagem: string;
   disparoImage: { name?: string } | null;
@@ -231,6 +280,14 @@ export function montarResumoRevisao(dados: {
       : { tipo: 'imagem' as const, resumo: step.name || 'Imagem' },
   );
   const temFluxo = passos.length > 0;
+  // FASE 3 — remarketing: a revisão mostra de onde vem o público, não só
+  // quantos são (mesma regra que o formulário já explica: 24h, nós por
+  // último, fora opt-out e quem recebeu nos últimos 7 dias).
+  const pub = dados.publicoRemarketing;
+  const detalhePublico =
+    dados.tipoEnvio === 'remarketing' && pub
+      ? `Conversas abertas sem resposta há ${pub.janela_horas ?? 24}h — nós falamos por último. ${totalContatos} de ${pub.total ?? totalContatos} vão receber; fora do envio: ${pub.cortes?.opt_out ?? 0} pediu(ram) para parar e ${pub.cortes?.recencia ?? 0} já recebeu(ram) nos últimos ${pub.nao_rematar_dias ?? 7} dias.`
+      : null;
   return {
     nome: (dados.nome || '').trim(),
     tipo: dados.tipoEnvio,
@@ -244,6 +301,7 @@ export function montarResumoRevisao(dados: {
     passos,
     mensagemUnica: !temFluxo && (dados.mensagem || '').trim() ? (dados.mensagem || '').trim() : null,
     imagemUnica: !temFluxo && dados.disparoImage?.name ? dados.disparoImage.name : null,
+    detalhePublico,
   };
 }
 
@@ -1644,6 +1702,10 @@ export function CampanhasConteudo({
                     <p className="text-gray-300 text-sm"><strong>Tipo:</strong> {resumo.tipoRotulo}</p>
                     <p className="text-gray-300 text-sm"><strong>WhatsApp de origem:</strong> {resumo.origem}</p>
                     <p className="text-gray-300 text-sm"><strong>Contatos:</strong> {resumo.totalContatos} mensagem(ns)</p>
+                    {/* FASE 3 — remarketing: de onde vem o público, na revisão. */}
+                    {resumo.detalhePublico && (
+                      <p className="text-gray-300 text-sm"><strong>Público:</strong> {resumo.detalhePublico}</p>
+                    )}
                     <p className="text-gray-300 text-sm"><strong>Campanha:</strong> {resumo.campanha}</p>
                     <p className="text-gray-300 text-sm">
                       <strong>Ritmo:</strong> 1 mensagem a cada {resumo.intervalo}s
@@ -1739,6 +1801,8 @@ export function CampanhasConteudo({
 
               {/* ABAS POR TIPO */}
               <TabsContent value="avulso" className="space-y-4 mt-0">
+                {/* FASE 3 — o que é e quando usar. */}
+                <ExplicacaoTipo tipo="avulso" />
                 <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600">
                   <Label className="text-gray-300">Números de Telefone *</Label>
                   <Textarea
@@ -1891,6 +1955,8 @@ export function CampanhasConteudo({
               </TabsContent>
 
               <TabsContent value="massa" className="space-y-4 mt-0">
+                {/* FASE 3 — o que é e quando usar. */}
+                <ExplicacaoTipo tipo="massa" />
                 <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600">
                   <Label className="text-gray-300">Planilha de Contatos *</Label>
                   <div className="mt-2">
@@ -1950,6 +2016,8 @@ export function CampanhasConteudo({
                           <p className="text-center text-gray-500 text-xs py-2">...e mais {contatosImportados.length - 10} contatos</p>
                         )}
                       </div>
+                      {/* FASE 3 — a prévia aparece na aba, junto dos contatos (não só no resumo lá embaixo). */}
+                      <p className="text-emerald-400 text-sm mt-2"><strong>{contatosImportados.length}</strong> mensagens serão enviadas</p>
                     </div>
                   )}
                 </div>
@@ -2094,6 +2162,8 @@ export function CampanhasConteudo({
               </TabsContent>
 
               <TabsContent value="remarketing" className="space-y-4 mt-0">
+                {/* FASE 3 — o que é e quando usar (a prévia do público já vem logo abaixo). */}
+                <ExplicacaoTipo tipo="remarketing" />
                 <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <Label className="text-gray-300">Público — cliente sem responder há 24h</Label>
@@ -2158,6 +2228,129 @@ export function CampanhasConteudo({
                     Dica: use <code className="text-gray-400">{'{{nome}}'}</code> na mensagem para personalizar.
                     Quem responder já sai da próxima leva (a bola passa a ser do cliente).
                   </p>
+                </div>
+                {/* FLUXO DE MENSAGENS */}
+                <div>
+                  <Label className="text-gray-300">Fluxo de Mensagens</Label>
+                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → texto → etc.</p>
+                  
+                  {fluxoSteps.length > 0 ? (
+                    <div className="space-y-2">
+                      {fluxoSteps.map((step, idx) => (
+                        <div key={step.id} className="bg-gray-700/50 rounded-lg p-3 border border-gray-600">
+                          <div className="flex items-center justify-between mb-2">
+                            <div className="flex items-center gap-2">
+                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : 'bg-purple-600 text-purple-100'}>
+                                {step.type === 'text' ? '📝 Texto' : '🖼️ Imagem'} #{idx + 1}
+                              </Badge>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button onClick={() => moverPasso(step.id, 'up')} disabled={idx === 0} className="text-gray-400 hover:text-white disabled:opacity-30 p-1">
+                                <ChevronUp className="h-4 w-4" />
+                              </button>
+                              <button onClick={() => moverPasso(step.id, 'down')} disabled={idx === fluxoSteps.length - 1} className="text-gray-400 hover:text-white disabled:opacity-30 p-1">
+                                <ChevronDown className="h-4 w-4" />
+                              </button>
+                              <button onClick={() => removerPasso(step.id)} className="text-gray-400 hover:text-red-400 p-1">
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </div>
+                          
+                          {step.type === 'text' ? (
+                            <Textarea
+                              value={step.content || ''}
+                              onChange={(e) => atualizarConteudo(step.id, e.target.value)}
+                              placeholder="Digite sua mensagem aqui..."
+                              className="bg-gray-700 border-gray-600 text-white min-h-[80px] text-sm"
+                            />
+                          ) : (
+                            <div>
+                              {step.preview ? (
+                                <div className="flex items-center gap-3 p-2 bg-gray-700 rounded-lg border border-gray-500">
+                                  <img src={step.preview} alt="Preview" className="w-16 h-16 object-cover rounded-lg" />
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs text-gray-300 truncate">{step.name}</p>
+                                  </div>
+                                  <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined, url: undefined } : s))} className="text-gray-400 hover:text-red-400">
+                                    <X className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <label className="flex items-center gap-2 w-full p-3 border border-dashed border-gray-500 rounded-lg cursor-pointer hover:border-emerald-500 transition-colors">
+                                  <Image className="h-5 w-5 text-gray-400" />
+                                  <span className="text-sm text-gray-400">Selecionar imagem</span>
+                                  <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFluxoImageSelect(e, step.id)} />
+                                </label>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="bg-gray-700/30 rounded-lg p-4 border border-dashed border-gray-600 text-center">
+                      <p className="text-gray-400 text-sm mb-3">Nenhum passo adicionado</p>
+                    </div>
+                  )}
+                  
+                  {/* Botões para adicionar passos */}
+                  <div className="flex gap-2 mt-2">
+                    <button onClick={() => adicionarPasso('text')} className="flex items-center gap-1 px-3 py-1.5 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Texto
+                    </button>
+                    <button onClick={() => adicionarPasso('image')} className="flex items-center gap-1 px-3 py-1.5 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Imagem
+                    </button>
+                  </div>
+                  
+                  {fluxoSteps.length > 0 && (
+                    <p className="text-emerald-400 text-xs mt-2">✅ {fluxoSteps.length} passo{fluxoSteps.length > 1 ? 's' : ''} • 2s entre cada envio</p>
+                  )}
+                  
+                  {/* Separador: Ou use mensagem única */}
+                  <div className="flex items-center gap-2 mt-4">
+                    <div className="flex-1 h-px bg-gray-600"></div>
+                    <span className="text-gray-500 text-xs">ou use mensagem única</span>
+                    <div className="flex-1 h-px bg-gray-600"></div>
+                  </div>
+                  
+                  {/* Mensagem única (alternativa ao fluxo) */}
+                  <div className="mt-2">
+                    <Textarea 
+                      value={novoDisparo.mensagem} 
+                      onChange={(e) => setNovoDisparo({...novoDisparo, mensagem: e.target.value})} 
+                      placeholder="Se não quiser usar fluxo, digite uma mensagem única aqui..." 
+                      className="bg-gray-700 border-gray-600 text-white min-h-[80px] text-sm" 
+                    />
+                    <p className="text-gray-500 text-xs mt-1">Use {'{{nome}}'}, {'{{telefone}}'}, {'{{promocao}}'}</p>
+                  </div>
+                  
+                  {/* Imagem única (alternativa ao fluxo) */}
+                  <div className="mt-2">
+                    <Label className="text-gray-300 text-xs">
+                      <Image className="inline h-3 w-3 mr-1" />
+                      Imagem única (opcional)
+                    </Label>
+                    {disparoImage ? (
+                      <div className="flex items-center gap-3 mt-1 p-2 bg-gray-700/50 rounded-lg border border-gray-600">
+                        <img src={disparoImage.preview} alt="Preview" className="w-16 h-16 object-cover rounded-lg border border-gray-500" />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs text-gray-300 truncate">{disparoImage.name}</p>
+                          <p className="text-[10px] text-emerald-400">✅ Enviada após o texto</p>
+                        </div>
+                        <button onClick={() => setDisparoImage(null)} className="text-gray-400 hover:text-red-400 transition-colors">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="flex items-center gap-2 w-full p-2 border border-dashed border-gray-600 rounded-lg cursor-pointer hover:border-emerald-500 transition-colors mt-1">
+                        <Image className="h-4 w-4 text-gray-400" />
+                        <span className="text-xs text-gray-400">Selecionar imagem</span>
+                        <input type="file" accept="image/*" className="hidden" onChange={handleDisparoImageSelect} />
+                      </label>
+                    )}
+                  </div>
                 </div>
               </TabsContent>
 
@@ -2890,6 +3083,10 @@ export function CampanhasConteudo({
               </DialogHeader>
               <p className="text-gray-400 text-sm">
                 Em qual campanha você quer retomar as conversas sem resposta há 24h?
+              </p>
+              {/* FASE 3 — o que é e quando usar, antes de escolher a campanha. */}
+              <p className="text-gray-400 text-sm">
+                {EXPLICACAO_TIPO_ENVIO.remarketing.texto}
               </p>
               <div className="space-y-2 mt-4">
                 {campanhasParaRemarketing(campanhas).map((c) => (
