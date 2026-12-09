@@ -5,7 +5,7 @@
  * antes do limite do WhatsApp, mas a condição do botão não foi junto.
  */
 import { describe, it, expect } from "vitest";
-import { podeReenviar } from "./campanhas-conteudo";
+import { podeReenviar, mensagemReenvio } from "./campanhas-conteudo";
 
 const disparo = (status: string, failed = 0) => ({ status, failed });
 
@@ -36,5 +36,22 @@ describe("podeReenviar — botão só quando há o que reenviar", () => {
 
   it("não aparece em rascunho (ainda não enviou)", () => {
     expect(podeReenviar(disparo("rascunho", 0))).toBe(false);
+  });
+});
+
+describe("mensagemReenvio — toast do reenvio com filtro 'Sem WhatsApp' (09/12)", () => {
+  it("sem excluídos: mensagem original, sem menção ao filtro", () => {
+    expect(mensagemReenvio({ reenviando: 3, excluidos_sem_whatsapp: 0 })).toBe(
+      "Reenvio na fila: 3 contato(s) com falha."
+    );
+    expect(mensagemReenvio({ reenviando: 3 })).toBe(
+      "Reenvio na fila: 3 contato(s) com falha."
+    );
+  });
+
+  it("com excluídos: avisa quantos números sem WhatsApp ficaram de fora", () => {
+    const msg = mensagemReenvio({ reenviando: 2, excluidos_sem_whatsapp: 5 });
+    expect(msg).toContain("Reenvio na fila: 2 contato(s) com falha.");
+    expect(msg).toContain("5 número(s) sem WhatsApp foram excluídos");
   });
 });

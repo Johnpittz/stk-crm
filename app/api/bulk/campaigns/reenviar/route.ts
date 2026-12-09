@@ -10,6 +10,14 @@
  * mensagens, imagem, instância, intervalos) e insere um novo com
  * `status=running` e contadores zerados. O robô (worker) pega o novo
  * registro como qualquer outro disparo — nenhuma mudança nele.
+ *
+ * 09/12 — filtro de falha definitiva (pedido do João): quem falhou na
+ * checagem de existência do worker (`step_type='check'`, detail "Sem
+ * WhatsApp: o número não existe na plataforma") NÃO entra no reenvio —
+ * o número não tem WhatsApp, reenviar repete 100% de falha (caso real de
+ * 09/12: 4 campanhas de reenvio falharam inteiras por isso). Só voltam
+ * as falhas transitórias (sessão caiu, rede, etc.). A resposta informa
+ * `excluidos_sem_whatsapp` com a contagem dos excluídos por esse filtro.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
@@ -24,6 +32,18 @@ function getSupabase() {
 }
 
 const digitos = (v: string) => (v || "").replace(/\D/g, "");
+
+/**
+ * Falha definitiva de existência: o worker pergunta ao WhatsApp se o
+ * número existe ANTES de enviar (`resolver_contato`) e grava o "não" em
+ * `disparo_logs` com step_type='check'. O detail começando com
+ * "Sem WhatsApp" marca a mesma falha mesmo se o step_type variar.
+ */
+function ehFalhaDefinitiva(r: any): boolean {
+  if (r?.step_type === "check") return true;
+  const detail = String(r?.detail || "").trim().toLowerCase();
+  return detail.startsWith("sem whatsapp");
+}
 
 /** Colunas que NÃO se copiam do original (identidade/status/contadores). */
 const SEM_CPIA = new Set([
@@ -66,7 +86,7 @@ export async function POST(request: NextRequest) {
 
     const [errs, oks] = await Promise.all([
       supabase.from("disparo_logs")
-        .select("contact_phone, contact_name")
+        .select("contact_phone, contact_name, step_type, detail")
         .eq("campaign_id", id).eq("status", "err"),
       supabase.from("disparo_logs")
         .select("contact_phone")
@@ -82,15 +102,38 @@ export async function POST(request: NextRequest) {
     const recebeu = new Set(
       (oks.data ?? []).map((r: any) => digitos(r.contact_phone))
     );
+    // Telefones com falha definitiva: fora do reenvio mesmo que o mesmo
+    // número também tenha outros erros (transitórios) registrados.
+    const semWhatsapp = new Set(
+      (errs.data ?? [])
+        .filter((r: any) => ehFalhaDefinitiva(r))
+        .map((r: any) => digitos(r.contact_phone))
+        .filter(Boolean)
+    );
     const vistos = new Set<string>();
     const falhas: Array<{ nome: string; telefone: string }> = [];
+    let excluidosSemWhatsapp = 0;
     for (const r of errs.data ?? []) {
       const d = digitos(r.contact_phone);
       if (!d || recebeu.has(d) || vistos.has(d)) continue;
       vistos.add(d);
+      if (semWhatsapp.has(d)) {
+        excluidosSemWhatsapp++;
+        continue;
+      }
       falhas.push({ nome: r.contact_name || "", telefone: r.contact_phone });
     }
     if (!falhas.length) {
+      if (excluidosSemWhatsapp > 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Nada para reenviar: todas as falhas são de números sem WhatsApp (falha definitiva)",
+            excluidos_sem_whatsapp: excluidosSemWhatsapp,
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json(
         { error: "Nenhuma falha para reenviar neste disparo" },
         { status: 409 }
@@ -128,7 +171,11 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json(
-      { disparo: criado, reenviando: falhas.length },
+      {
+        disparo: criado,
+        reenviando: falhas.length,
+        excluidos_sem_whatsapp: excluidosSemWhatsapp,
+      },
       { status: 201 }
     );
   } catch (e: any) {

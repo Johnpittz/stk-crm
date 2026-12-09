@@ -12,6 +12,13 @@
  *    algo não leva mensagem duplicada);
  *  - nome ganha o sufixo "(reenvio)";
  *  - 404 inexistente, 409 em andamento, 409 sem falha, 400 sem id.
+ *
+ * 09/12 — filtro de falha definitiva (pedido do João): quem falhou na
+ * checagem de existência (`step_type='check'` / detail "Sem WhatsApp...")
+ * fica FORA do reenvio — o número não tem WhatsApp e reenviar repetia
+ * 100% de falha. Só voltam falhas transitórias (sessão caiu, rede...).
+ * A resposta traz `excluidos_sem_whatsapp`; se TODAS as falhas forem
+ * definitivas, 409 com mensagem específica.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
@@ -118,6 +125,20 @@ const LOGS = [
   { campaign_id: "disp-1", contact_phone: "64999585372", contact_name: "", status: "ok", step_index: 0 },
 ];
 
+function setLogs(logs: Array<Record<string, any>>) {
+  estado.tabelas.disparo_logs = logs.map((l, i) => ({
+    id: `log-${i}`,
+    campaign_id: "disp-1",
+    contact_name: "",
+    step_index: 0,
+    ...l,
+  }));
+}
+
+const SEM_WHATSAPP =
+  "Sem WhatsApp: o número não existe na plataforma (não enviado)";
+const SESSAO_CAIU = "Session status is not as expected. Try to restart session";
+
 beforeEach(() => {
   estado.tabelas = {
     bulk_campaigns: [{ ...ORIG }],
@@ -157,6 +178,8 @@ describe("POST /api/bulk/campaigns/reenviar — só as falhas", () => {
     expect(novo.id).toBeUndefined();
     expect(novo.created_at).toBeUndefined();
     expect(body.disparo.id).toBe("novo-id");
+    expect(body.reenviando).toBe(2);
+    expect(body.excluidos_sem_whatsapp).toBe(0);
   });
 
   it("404 quando o disparo não existe", async () => {
@@ -175,11 +198,90 @@ describe("POST /api/bulk/campaigns/reenviar — só as falhas", () => {
       (l, i) => ({ id: `ok-${i}`, ...l })
     );
     const res = await POST(req({ id: "disp-1" }));
+    const body = await res.json();
     expect(res.status).toBe(409);
+    expect(body.error).toBe("Nenhuma falha para reenviar neste disparo");
   });
 
   it("400 quando falta o id", async () => {
     const res = await POST(req({}));
     expect(res.status).toBe(400);
+  });
+});
+
+describe("POST /api/bulk/campaigns/reenviar — filtro 'Sem WhatsApp' (09/12)", () => {
+  it("(a) exclui número com err de check (falha definitiva)", async () => {
+    setLogs([
+      { contact_phone: "6436631381", status: "err", step_type: "check", detail: SEM_WHATSAPP },
+      { contact_phone: "62981601449", status: "err", step_type: "text", detail: SESSAO_CAIU },
+    ]);
+    const res = await POST(req({ id: "disp-1" }));
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(estado.inserido.numbers).toEqual([
+      { nome: "", telefone: "62981601449" },
+    ]);
+    expect(body.reenviando).toBe(1);
+    expect(body.excluidos_sem_whatsapp).toBe(1);
+  });
+
+  it("(b) reenvia número com err de sessão (falha transitória)", async () => {
+    setLogs([
+      { contact_phone: "62981601449", status: "err", step_type: "text", detail: SESSAO_CAIU },
+      { contact_phone: "62999724432", status: "err", step_type: "text", detail: "Connection refused" },
+    ]);
+    const res = await POST(req({ id: "disp-1" }));
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(estado.inserido.numbers).toEqual([
+      { nome: "", telefone: "62981601449" },
+      { nome: "", telefone: "62999724432" },
+    ]);
+    expect(body.reenviando).toBe(2);
+    expect(body.excluidos_sem_whatsapp).toBe(0);
+  });
+
+  it("(c) exclui número com AMBOS: check e erro de sessão", async () => {
+    setLogs([
+      { contact_phone: "6436631381", status: "err", step_type: "text", detail: SESSAO_CAIU },
+      { contact_phone: "6436631381", status: "err", step_type: "check", detail: SEM_WHATSAPP },
+      { contact_phone: "62981601449", status: "err", step_type: "text", detail: SESSAO_CAIU },
+    ]);
+    const res = await POST(req({ id: "disp-1" }));
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(estado.inserido.numbers).toEqual([
+      { nome: "", telefone: "62981601449" },
+    ]);
+    expect(body.excluidos_sem_whatsapp).toBe(1);
+  });
+
+  it("(d) 409 com mensagem específica quando TODAS as falhas são definitivas", async () => {
+    setLogs([
+      { contact_phone: "6436631381", status: "err", step_type: "check", detail: SEM_WHATSAPP },
+      { contact_phone: "6136121217", status: "err", step_type: "check", detail: SEM_WHATSAPP },
+    ]);
+    const res = await POST(req({ id: "disp-1" }));
+    const body = await res.json();
+    expect(res.status).toBe(409);
+    expect(body.error).toBe(
+      "Nada para reenviar: todas as falhas são de números sem WhatsApp (falha definitiva)"
+    );
+    expect(body.excluidos_sem_whatsapp).toBe(2);
+    expect(estado.inserido).toBeNull();
+  });
+
+  it("exclui também quando só o detail marca 'Sem WhatsApp' (step_type diferente)", async () => {
+    setLogs([
+      { contact_phone: "6436631381", status: "err", step_type: "text", detail: SEM_WHATSAPP },
+      { contact_phone: "62981601449", status: "err", step_type: "text", detail: SESSAO_CAIU },
+    ]);
+    const res = await POST(req({ id: "disp-1" }));
+    const body = await res.json();
+    expect(res.status).toBe(201);
+    expect(estado.inserido.numbers).toEqual([
+      { nome: "", telefone: "62981601449" },
+    ]);
+    expect(body.excluidos_sem_whatsapp).toBe(1);
   });
 });

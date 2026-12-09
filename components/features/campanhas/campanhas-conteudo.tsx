@@ -85,6 +85,23 @@ export function podeReenviar(disparo: { status?: string; failed?: number }): boo
 }
 
 /**
+ * Texto do toast de sucesso do reenvio (09/12): quando o filtro da rota
+ * excluiu números sem WhatsApp (falha definitiva), o usuário fica sabendo
+ * — sem o aviso, ele acharia que todos os que falharam foram reenviados.
+ */
+export function mensagemReenvio(result: {
+  reenviando?: number;
+  excluidos_sem_whatsapp?: number;
+}): string {
+  const base = `Reenvio na fila: ${result.reenviando ?? 0} contato(s) com falha.`;
+  const excl = result.excluidos_sem_whatsapp || 0;
+  if (excl > 0) {
+    return `${base} ${excl} número(s) sem WhatsApp foram excluídos (falha definitiva).`;
+  }
+  return base;
+}
+
+/**
  * Normaliza o status de um disparo para o vocabulário único do filtro e
  * do badge (os valores crus variam: 'processing', 'pausado', 'concluido',
  * 'pendente'...). Status desconhecido retorna null e é ignorado.
@@ -1621,7 +1638,7 @@ export function CampanhasConteudo({
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
-      toast.success(`Reenvio na fila: ${result.reenviando} contato(s) com falha.`);
+      toast.success(mensagemReenvio(result));
       loadCampanhas();
     } catch (error: any) {
       console.error("Erro ao reenviar disparo:", error);
