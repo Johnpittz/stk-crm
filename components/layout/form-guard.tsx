@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { acharBotaoSalvar, devePerguntarFechamento, ehBusca, ehExcecaoGuard, ehEnterSalvavel, ehFechadorDeModal, podeFecharModal, type ElemLike, type NoDecisao } from "@/lib/form-guard";
+import { acharBotaoSalvar, devePerguntarFechamento, ehBusca, ehExcecaoGuard, ehEnterSalvavel, ehFechadorDeModal, haCamadaFlutuanteAberta, podeFecharModal, type ElemLike, type NoDecisao } from "@/lib/form-guard";
 
 /**
  * FormGuard — 22/10 (pedido do João: "no sistema inteiro, inclusive
@@ -197,6 +197,11 @@ export function FormGuard() {
     // é interação com o formulário, não tentativa de fechar.
     const noPointerFora = (e: PointerEvent) => {
       if (silencioso()) return;
+      // 08/12 — com uma camada flutuante aberta (ex.: dropdown do Select),
+      // o pointerdown pertence a ela: o Radix fecha o dropdown; a guarda
+      // não pergunta nem engole o evento (senão o dropdown nunca fecha e
+      // o usuário fica preso no aviso — bug da Promoção).
+      if (haCamadaFlutuanteAberta()) return;
       if (!devePerguntarFechamento(e.target as NoDecisao | null, dialogoSujo())) return;
       perguntar(e, refazerFechamento);
     };
@@ -215,6 +220,10 @@ export function FormGuard() {
     // Esc fecha o modal
     const noEsc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || silencioso()) return;
+      // 08/12 — Esc com dropdown/popover aberto fecha a camada flutuante
+      // (comportamento do Radix); só é tentativa de fechar o diálogo quando
+      // não há camada flutuante aberta.
+      if (haCamadaFlutuanteAberta()) return;
       if (!dialogoSujo()) return;
       perguntar(e, refazerFechamento);
     };

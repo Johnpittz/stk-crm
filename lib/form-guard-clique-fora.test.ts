@@ -10,7 +10,7 @@
  * "Suas alterações não foram salvas" a todo momento no Novo Disparo.
  */
 import { describe, it, expect } from "vitest";
-import { devePerguntarFechamento } from "./form-guard";
+import { devePerguntarFechamento, haCamadaFlutuanteAberta } from "./form-guard";
 
 function montar() {
   document.body.innerHTML = "";
@@ -63,5 +63,36 @@ describe("devePerguntarFechamento", () => {
     outro.appendChild(botao);
     document.body.appendChild(outro);
     expect(devePerguntarFechamento(botao, dialogo)).toBe(false);
+  });
+});
+
+describe("haCamadaFlutuanteAberta", () => {
+  it("sem camada flutuante, retorna false", () => {
+    document.body.innerHTML = "";
+    expect(haCamadaFlutuanteAberta()).toBe(false);
+  });
+
+  it("dropdown do Select (popper) aberto retorna true", () => {
+    document.body.innerHTML = "";
+    const portal = document.createElement("div");
+    portal.setAttribute("data-radix-popper-content-wrapper", "");
+    document.body.appendChild(portal);
+    expect(haCamadaFlutuanteAberta()).toBe(true);
+  });
+
+  it("listbox aberta (Select sem popper) retorna true", () => {
+    document.body.innerHTML = "";
+    const lista = document.createElement("div");
+    lista.setAttribute("role", "listbox");
+    document.body.appendChild(lista);
+    expect(haCamadaFlutuanteAberta()).toBe(true);
+  });
+
+  it("menu aberto retorna true", () => {
+    document.body.innerHTML = "";
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    expect(haCamadaFlutuanteAberta()).toBe(true);
   });
 });

@@ -133,3 +133,26 @@ export function devePerguntarFechamento(
   if (alvo.closest?.("[data-radix-popper-content-wrapper]")) return false;
   return true;
 }
+
+/**
+ * Seletores de camadas flutuantes do Radix que ficam ACIMA do diálogo
+ * (dropdown do Select, popover, menu). Enquanto uma delas está aberta, o
+ * pointerdown/Escape pertence a ela — é o Radix quem deve fechar o
+ * dropdown, não a guarda.
+ */
+const SELETOR_CAMADA_FLUTUANTE =
+  '[data-radix-popper-content-wrapper], [role="listbox"], [role="menu"], [data-radix-popover-content]';
+
+/**
+ * 08/12 — há uma camada flutuante aberta no documento? Sem isso, o aviso
+ * "Suas alterações não foram salvas" aparecia ao dispensar o dropdown da
+ * Promoção (clique no overlay ou Esc): a guarda engolia o evento e o
+ * dropdown nunca fechava — o usuário ficava preso no aviso.
+ */
+export function haCamadaFlutuanteAberta(
+  doc?: { querySelector: (seletor: string) => unknown },
+): boolean {
+  const d =
+    doc ?? (typeof document !== "undefined" ? document : null);
+  return !!d?.querySelector(SELETOR_CAMADA_FLUTUANTE);
+}
