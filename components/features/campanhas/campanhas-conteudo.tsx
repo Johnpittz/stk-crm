@@ -12,7 +12,7 @@ import { mapearNumerosInstancias, numeroDeOrigem } from '@/lib/marketing/origem-
 import { contatosParaMassa, mesclarContatos } from '@/lib/leads/selecionar-leads';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save } from 'lucide-react';
+import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save, CalendarClock } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 // Bug 03/10: imagem do fluxo sobe pro Storage e a lista só recebe telefones
@@ -52,6 +52,8 @@ interface Disparo {
   intervalo?: number;
   intervalo_passos?: number;
   delay_inicial?: number;
+  /** AGENDAMENTO FASE 1 (09/12) — inicio programado (so com status 'agendada') */
+  agendado_para?: string;
 }
 
 interface CampanhaStats {
@@ -92,12 +94,14 @@ export type StatusDisparo =
   | 'failed'
   | 'paused'
   | 'rascunho'
+  | 'agendada'
   | 'completed'
   | 'cancelled';
 
 export function normalizarStatusDisparo(status?: string): StatusDisparo | null {
   const s = status || '';
   if (['running', 'processing'].includes(s)) return 'running';
+  if (['agendada', 'agendado'].includes(s)) return 'agendada';
   if (s === 'failed') return 'failed';
   if (['paused', 'pausado'].includes(s)) return 'paused';
   if (['rascunho', 'pending', 'pendente'].includes(s)) return 'rascunho';
@@ -109,7 +113,7 @@ export function normalizarStatusDisparo(status?: string): StatusDisparo | null {
 /**
  * FASE 1 (08/12) — status do GRUPO para o filtro e as contagens, a partir
  * dos disparos, com prioridade para o que precisa de atenção: rodando >
- * falhou > pausado > rascunho > concluído > cancelado. O filtro usa essa
+ * falhou > pausado > agendada > rascunho > concluído > cancelado. O filtro usa essa
  * derivação para continuar encontrando os grupos com falhas, mesmo quando
  * o cartão não exibe badge (ver `statusDoCartao`). Grupo vazio retorna
  * null — o filtro usa o status da campanha.
@@ -124,6 +128,7 @@ export function statusDoGrupo(
   if (tem('running')) return 'running';
   if (tem('failed')) return 'failed';
   if (tem('paused')) return 'paused';
+  if (tem('agendada')) return 'agendada';
   if (tem('rascunho')) return 'rascunho';
   if (tem('completed')) return 'completed';
   if (tem('cancelled')) return 'cancelled';
@@ -180,6 +185,9 @@ export interface ResumoRevisao {
   /** FASE 3 — remarketing: de onde vem o público (regra + cortes), para a
       revisão mostrar não só quantos, mas quem são. Nulo nos outros tipos. */
   detalhePublico: string | null;
+  /** AGENDAMENTO FASE 1 (09/12) — "dd/mm/aaaa hh:mm" do inicio agendado;
+      nulo no envio imediato. */
+  agendadoPara: string | null;
 }
 
 const ROTULOS_TIPO_ENVIO: Record<ResumoRevisao['tipo'], string> = {
@@ -227,6 +235,20 @@ export function ExplicacaoTipo({ tipo }: { tipo: ResumoRevisao['tipo'] }) {
 }
 
 /**
+ * AGENDAMENTO FASE 1 (09/12) — formata a data/hora de um agendamento
+ * (string do input datetime-local ou ISO vindo do banco) como
+ * "dd/mm/aaaa hh:mm" no horário local de quem está vendo. Vazio ou
+ * inválido retorna null — quem chama decide se mostra a linha.
+ */
+export function formatarAgendadoPara(valor?: string | null): string | null {
+  if (!valor) return null;
+  const d = new Date(valor);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
  * FASE 2 (08/12) — o resumo que o modal de revisão mostra antes de
  * confirmar (estilo Meta Ads): tudo que o usuário configurou, num só
  * lugar, para conferir antes do disparo começar de fato. Puro e testado
@@ -255,6 +277,7 @@ export function montarResumoRevisao(dados: {
   intervaloPassos: number;
   delayInicial: number;
   campanhaNome?: string | null;
+  agendadoPara?: string | null;
 }): ResumoRevisao {
   const totalContatos =
     dados.tipoEnvio === 'avulso'
@@ -302,6 +325,7 @@ export function montarResumoRevisao(dados: {
     mensagemUnica: !temFluxo && (dados.mensagem || '').trim() ? (dados.mensagem || '').trim() : null,
     imagemUnica: !temFluxo && dados.disparoImage?.name ? dados.disparoImage.name : null,
     detalhePublico,
+    agendadoPara: formatarAgendadoPara(dados.agendadoPara),
   };
 }
 
@@ -515,6 +539,7 @@ export function organizarCampanhas(
 export const FILTROS_STATUS = [
   { valor: 'todos', rotulo: 'Todos' },
   { valor: 'rascunho', rotulo: 'Rascunho' },
+  { valor: 'agendada', rotulo: 'Agendada' },
   { valor: 'running', rotulo: 'Em andamento' },
   { valor: 'completed', rotulo: 'Concluído' },
   { valor: 'failed', rotulo: 'Falhou' },
@@ -577,7 +602,7 @@ export function CampanhasConteudo({
   // (Disparo / Nova Tentativa / Remarketing), filtro por status da lista
   // e a vista de nova tentativa (só os disparos parados com falhas).
   const [vistaDisparos, setVistaDisparos] = useState<'lista' | 'nova-tentativa'>('lista');
-  const [filtroStatus, setFiltroStatus] = useState<'todos' | 'rascunho' | 'running' | 'completed' | 'failed' | 'paused' | 'cancelled'>('todos');
+  const [filtroStatus, setFiltroStatus] = useState<'todos' | 'rascunho' | 'agendada' | 'running' | 'completed' | 'failed' | 'paused' | 'cancelled'>('todos');
   // AJUSTE (08/12) — fluxo próprio de remarketing com escolha de campanha:
   // o diálogo de remarketing (showRemarketingDialog) não usa as abas do
   // Novo Disparo; `somenteRemarketing` esconde a lista de abas do corpo e
@@ -591,6 +616,12 @@ export function CampanhasConteudo({
   // troca o formulário pelo resumo (estilo Meta Ads) dentro do mesmo
   // diálogo — "Voltar e revisar" só esconde o resumo, sem resetar nada.
   const [mostrarRevisao, setMostrarRevisao] = useState(false);
+  // AGENDAMENTO FASE 1 (09/12) — "Quando enviar" dos campos comuns:
+  // 'agora' é o comportamento de sempre; 'agendar' guarda a string do
+  // input datetime-local (hora local do navegador) — a conversão para
+  // UTC acontece só na gravação (criarDisparo).
+  const [quandoEnviar, setQuandoEnviar] = useState<'agora' | 'agendar'>('agora');
+  const [agendadoPara, setAgendadoPara] = useState('');
   // RETOMAR RASCUNHO — id da linha sendo editada (null = criando do zero)
   // e a imagem única que ela já tinha (para não re-subir sem trocar).
   const [rascunhoEmEdicaoId, setRascunhoEmEdicaoId] = useState<string | null>(null);
@@ -622,7 +653,7 @@ export function CampanhasConteudo({
     try {
       const { data } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, numbers, instancia, intervalo, intervalo_passos, delay_inicial, imagem_url, error_log, created_at, message, mensagem, meta')
+        .select('id, name, status, sent, failed, numbers, instancia, intervalo, intervalo_passos, delay_inicial, agendado_para, imagem_url, error_log, created_at, message, mensagem, meta')
         .eq('id', disparo.id)
         .single();
       setDetalheDisparo(data || disparo);
@@ -811,7 +842,7 @@ export function CampanhasConteudo({
         (campanhasData || []).map(async (campanha: any) => {
           const { data: disparos } = await supabase
             .from('bulk_campaigns')
-            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers')
+            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para')
             .eq('campanha_id', campanha.id)
             .order('created_at', { ascending: false });
           return { ...campanha, disparos: disparos || [] };
@@ -821,7 +852,7 @@ export function CampanhasConteudo({
       // Disparo. Sem este agrupador, existiam no banco e sumiam daqui.
       const { data: avulsos } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message')
+        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para')
         .is('campanha_id', null)
         .order('created_at', { ascending: false });
       // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
@@ -940,6 +971,7 @@ export function CampanhasConteudo({
     const cont: Record<string, number> = {
       todos: campanhas.length,
       rascunho: 0,
+      agendada: 0,
       running: 0,
       completed: 0,
       failed: 0,
@@ -1131,6 +1163,19 @@ export function CampanhasConteudo({
       }
     }
 
+    // AGENDAMENTO FASE 1 — agendar exige data/hora escolhida e no
+    // futuro (o input devolve hora local; new Date(...) lê como local).
+    if (quandoEnviar === 'agendar') {
+      if (!agendadoPara) {
+        toast.error("Escolha a data e a hora do agendamento");
+        return false;
+      }
+      if (new Date(agendadoPara).getTime() <= Date.now()) {
+        toast.error("A data do agendamento precisa ser no futuro");
+        return false;
+      }
+    }
+
     // Validar passos do fluxo
     if (temFluxo) {
       for (const step of fluxoSteps) {
@@ -1154,7 +1199,7 @@ export function CampanhasConteudo({
     if (validarFormularioDisparo()) setMostrarRevisao(true);
   };
 
-  const criarDisparo = async (modo: 'enviar' | 'rascunho') => {
+  const criarDisparo = async (modo: 'enviar' | 'rascunho' | 'agendar') => {
     // 19/10 — modo em-tela (Disparo): não há campanha de origem escolhida.
     // 02/11: vale para o diálogo "Novo Disparo" também — Usa/cria a
     // campanha "Disparos Diretos" pra criação nunca travar.
@@ -1305,6 +1350,17 @@ export function CampanhasConteudo({
         body.fluxo_mensagens = fluxo_mensagens;
       }
 
+      // AGENDAMENTO FASE 1 (09/12) — no modo 'agendar', o disparo nasce
+      // 'agendada' com `agendado_para` em UTC (o input é hora local do
+      // navegador) e NÃO é promovido a 'running': quem promove é o
+      // worker, no ciclo do agendador, quando o horário chega. Nos
+      // outros modos os campos nem entram no body — sem a migration 109
+      // aplicada, o envio imediato segue idêntico ao de hoje.
+      if (modo === 'agendar') {
+        body.status = 'agendada';
+        body.agendado_para = new Date(agendadoPara).toISOString();
+      }
+
       // FASE 2 (08/12) — o disparo nasce 'rascunho' e o modo 'enviar'
       // promove para 'running' na sequência (enviarDisparo), reaproveitando
       // a rota /api/bulk/send. Se a promoção falhar, o rascunho recém-
@@ -1356,6 +1412,10 @@ export function CampanhasConteudo({
             ? `Remarketing iniciado! ${contatosFinais.length} conversa(s) — acompanhe em Visão Geral.`
             : `Disparo iniciado! ${contatosFinais.length} mensagem(ns) — acompanhe em Visão Geral.`,
         );
+      } else if (modo === 'agendar') {
+        toast.success(
+          `Disparo agendado para ${formatarAgendadoPara(agendadoPara)} — o envio começa sozinho nesse horário.`,
+        );
       } else {
         toast.success(
           rascunhoEmEdicaoId
@@ -1402,6 +1462,8 @@ export function CampanhasConteudo({
     setShowDisparoDialog(false);
     setShowRemarketingDialog(false);
     setMostrarRevisao(false);
+    setQuandoEnviar('agora');
+    setAgendadoPara('');
     setSomenteRemarketing(false);
     setEscolhendoCampanhaRemarketing(false);
     setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '' });
@@ -1594,6 +1656,7 @@ export function CampanhasConteudo({
   const getStatusBadge = (status: string) => {
     const styles: Record<string, string> = {
       rascunho: 'bg-gray-600 text-gray-100', agendado: 'bg-blue-600 text-blue-100',
+      agendada: 'bg-blue-600 text-blue-100',
       running: 'bg-yellow-600 text-yellow-100', em_andamento: 'bg-yellow-600 text-yellow-100',
       processing: 'bg-yellow-600 text-yellow-100',
       completed: 'bg-green-600 text-green-100', concluido: 'bg-green-600 text-green-100',
@@ -1604,7 +1667,7 @@ export function CampanhasConteudo({
  cancelled: 'bg-red-600 text-red-100'
  };
     const labels: Record<string, string> = {
-      rascunho: 'Rascunho', agendado: 'Agendado',
+      rascunho: 'Rascunho', agendado: 'Agendado', agendada: 'Agendada',
       running: 'Enviando', em_andamento: 'Em Andamento',
       processing: 'Processando',
       completed: 'Concluído', concluido: 'Concluído',
@@ -1676,7 +1739,9 @@ export function CampanhasConteudo({
               <div className="bg-gray-700/50 rounded-lg p-4">
                 <h3 className="text-white font-semibold">Revise antes de enviar</h3>
                 <p className="text-gray-400 text-sm mt-1">
-                  Confira os dados — o disparo começa assim que você confirmar. Dá para voltar e ajustar sem perder nada.
+                  {quandoEnviar === 'agendar'
+                    ? 'Confira os dados — ao confirmar, o disparo fica agendado e começa sozinho na data escolhida. Dá para voltar e ajustar sem perder nada.'
+                    : 'Confira os dados — o disparo começa assim que você confirmar. Dá para voltar e ajustar sem perder nada.'}
                 </p>
               </div>
               {(() => {
@@ -1695,6 +1760,7 @@ export function CampanhasConteudo({
                   intervaloPassos: novoDisparo.intervalo_passos,
                   delayInicial: novoDisparo.delay_inicial,
                   campanhaNome: campanhaSelecionada?.nome,
+                  agendadoPara: quandoEnviar === 'agendar' ? agendadoPara : null,
                 });
                 return (
                   <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-2">
@@ -1707,6 +1773,10 @@ export function CampanhasConteudo({
                       <p className="text-gray-300 text-sm"><strong>Público:</strong> {resumo.detalhePublico}</p>
                     )}
                     <p className="text-gray-300 text-sm"><strong>Campanha:</strong> {resumo.campanha}</p>
+                    {/* AGENDAMENTO FASE 1 — agendado: a data/hora aparece na revisão. */}
+                    {resumo.agendadoPara && (
+                      <p className="text-gray-300 text-sm"><strong>Agendado para:</strong> {resumo.agendadoPara}</p>
+                    )}
                     <p className="text-gray-300 text-sm">
                       <strong>Ritmo:</strong> 1 mensagem a cada {resumo.intervalo}s
                       {resumo.delayInicial > 0 ? `, aguardando ${resumo.delayInicial}s antes da primeira` : ''}
@@ -1735,9 +1805,15 @@ export function CampanhasConteudo({
                   </div>
                 );
               })()}
-              <Button onClick={() => criarDisparo('enviar')} disabled={sending} className="w-full bg-emerald-600 hover:bg-emerald-700">
-                <Send className="h-4 w-4 mr-2" /> Efetuar disparo
-              </Button>
+              {quandoEnviar === 'agendar' ? (
+                <Button onClick={() => criarDisparo('agendar')} disabled={sending} className="w-full bg-emerald-600 hover:bg-emerald-700">
+                  <CalendarClock className="h-4 w-4 mr-2" /> Agendar disparo
+                </Button>
+              ) : (
+                <Button onClick={() => criarDisparo('enviar')} disabled={sending} className="w-full bg-emerald-600 hover:bg-emerald-700">
+                  <Send className="h-4 w-4 mr-2" /> Efetuar disparo
+                </Button>
+              )}
               <Button onClick={() => criarDisparo('rascunho')} disabled={sending} variant="outline" className="w-full border-gray-600 text-gray-200 hover:bg-gray-700">
                 <Save className="h-4 w-4 mr-2" /> Salvar como rascunho
               </Button>
@@ -1797,6 +1873,48 @@ export function CampanhasConteudo({
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+
+              {/* AGENDAMENTO FASE 1 (09/12) — Quando enviar: fica nos
+                  campos comuns, valendo para Avulso, Em Massa e
+                  Remarketing. "Enviar agora" é o padrão e não muda nada
+                  do fluxo atual; "Agendar para" pede data/hora e o
+                  disparo nasce 'agendada' (o worker promove na hora). */}
+              <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-3">
+                <Label className="text-gray-300">Quando enviar</Label>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={quandoEnviar === 'agora' ? 'default' : 'outline'}
+                    onClick={() => setQuandoEnviar('agora')}
+                    className={quandoEnviar === 'agora' ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+                  >
+                    Enviar agora
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={quandoEnviar === 'agendar' ? 'default' : 'outline'}
+                    onClick={() => setQuandoEnviar('agendar')}
+                    className={quandoEnviar === 'agendar' ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+                  >
+                    <CalendarClock className="h-4 w-4 mr-1" /> Agendar para
+                  </Button>
+                </div>
+                {quandoEnviar === 'agendar' && (
+                  <>
+                    <Input
+                      type="datetime-local"
+                      value={agendadoPara}
+                      onChange={(e) => setAgendadoPara(e.target.value)}
+                      className="bg-gray-700 border-gray-600 text-white"
+                    />
+                    <p className="text-xs text-gray-500">
+                      O disparo fica salvo como "Agendada" e o envio começa sozinho nesse horário.
+                    </p>
+                  </>
+                )}
               </div>
 
               {/* ABAS POR TIPO */}
@@ -2692,7 +2810,12 @@ export function CampanhasConteudo({
                                   </TableCell>
                                   <TableCell className="text-gray-300">{disparo.sent || 0}</TableCell>
                                   <TableCell className="text-red-400">{disparo.failed || 0}</TableCell>
-                                  <TableCell>{getStatusBadge(disparo.status)}</TableCell>
+                                  <TableCell>
+                                    {getStatusBadge(disparo.status)}
+                                    {disparo.status === 'agendada' && disparo.agendado_para && (
+                                      <p className="text-xs text-blue-300 mt-1 whitespace-nowrap">🗓 {formatarAgendadoPara(disparo.agendado_para)}</p>
+                                    )}
+                                  </TableCell>
                                   <TableCell className="text-gray-400 text-xs max-w-[150px] truncate" title={disparo.error_log || ''}>
                                     {disparo.error_log ? (
                                       <span className="text-red-400">{disparo.error_log.substring(0, 50)}{disparo.error_log.length > 50 ? '...' : ''}</span>
@@ -2987,6 +3110,9 @@ export function CampanhasConteudo({
                 )}
                 {/* Criado em */}
                 <p className="text-gray-500 text-xs">Criado em: {new Date(detalheDisparo.created_at).toLocaleString('pt-BR')}</p>
+                {detalheDisparo.status === 'agendada' && detalheDisparo.agendado_para && (
+                  <p className="text-blue-300 text-xs">🗓 Agendado para: {formatarAgendadoPara(detalheDisparo.agendado_para)}</p>
+                )}
               </div>
             );
           })()}
