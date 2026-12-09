@@ -200,6 +200,38 @@ export function mapearCheckmark(ack?: string | null): 'enviando' | 'entregue' | 
   }
 }
 
+/**
+ * Rank monotônico do ack (Fase 4 da reformulação do Disparo) — espelha o
+ * ack numérico do WhatsApp/WAHA (ERROR=-1, PENDING=0, SERVER=1, DEVICE=2,
+ * READ=3, PLAYED=4). Serve para o webhook NUNCA rebaixar um ack_status já
+ * gravado: eventos podem chegar fora de ordem ou duplicados.
+ * null/vazio/desconhecido = -2 (abaixo de qualquer ack, inclusive error).
+ */
+export const RANK_ACK: Record<string, number> = {
+  error: -1,
+  pending: 0,
+  server: 1,
+  device: 2,
+  read: 3,
+  played: 4,
+}
+
+export function rankAck(ack?: string | null): number {
+  if (!ack) return -2
+  const r = RANK_ACK[String(ack).toLowerCase()]
+  return r === undefined ? -2 : r
+}
+
+/** Entregue = ack >= server (mesma semântica de mapearCheckmark). */
+export function ackEntregue(ack?: string | null): boolean {
+  return rankAck(ack) >= RANK_ACK.server
+}
+
+/** Lido = ack >= read (played conta como lido, como em mapearCheckmark). */
+export function ackLido(ack?: string | null): boolean {
+  return rankAck(ack) >= RANK_ACK.read
+}
+
 const MAPA_TIPO_DB: Record<string, string> = {
   image: 'imagem',
   audio: 'audio',

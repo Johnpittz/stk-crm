@@ -548,3 +548,66 @@ describe('M2 — chatbot > IA > humano com base de conhecimento', () => {
     expect(inserts.filter((i) => i.tabela === 'notificacoes')).toHaveLength(0)
   })
 })
+
+describe('POST /api/webhooks/waha — message.ack nos disparos (Fase 4)', () => {
+  it('ack READ: sobe disparo_logs e incrementa entregues+lidos da campanha', async () => {
+    filas['disparo_logs'] = [
+      { list: [{ id: 'l1', campaign_id: 'c1', ack_status: null }] },
+    ]
+    filas['bulk_campaigns'] = [{ single: { entregues: 0, lidos: 0 } }]
+
+    const res = await POST(req(fixtures.message_ack_read))
+    const json = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(json.action).toBe('ack_updated')
+    // comportamento antigo preservado: atendimento_mensagens recebe o ack
+    expect(updates).toContainEqual({ tabela: 'atendimento_mensagens', row: { ack_status: 'read' } })
+    // log do disparo sobe para read
+    expect(updates).toContainEqual({ tabela: 'disparo_logs', row: { ack_status: 'read' } })
+    // null -> read cruza os DOIS limiares de uma vez
+    expect(updates).toContainEqual({ tabela: 'bulk_campaigns', row: { entregues: 1, lidos: 1 } })
+  })
+
+  it('ack DEVICE: cruza só o limiar de entregue', async () => {
+    const payload = {
+      event: 'message.ack',
+      session: 'STK-1',
+      payload: { id: 'msg-dev', fromMe: true, ack: 2, ackName: 'DEVICE' },
+    }
+    filas['disparo_logs'] = [
+      { list: [{ id: 'l9', campaign_id: 'c9', ack_status: 'pending' }] },
+    ]
+    filas['bulk_campaigns'] = [{ single: { entregues: 5, lidos: 2 } }]
+
+    const res = await POST(req(payload))
+    expect(res.status).toBe(200)
+    expect(updates).toContainEqual({ tabela: 'disparo_logs', row: { ack_status: 'device' } })
+    expect(updates).toContainEqual({ tabela: 'bulk_campaigns', row: { entregues: 6, lidos: 2 } })
+  })
+
+  it('ack SERVER com log já READ: NÃO rebaixa nem mexe nos contadores (monotônico)', async () => {
+    filas['disparo_logs'] = [
+      { list: [{ id: 'l1', campaign_id: 'c1', ack_status: 'read' }] },
+    ]
+
+    const res = await POST(req(fixtures.message_ack_server))
+    const json = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(json.action).toBe('ack_updated')
+    expect(updates.filter((u) => u.tabela === 'disparo_logs')).toHaveLength(0)
+    expect(updates.filter((u) => u.tabela === 'bulk_campaigns')).toHaveLength(0)
+    // o update em atendimento_mensagens continua incondicional (comportamento antigo)
+    expect(updates).toContainEqual({ tabela: 'atendimento_mensagens', row: { ack_status: 'server' } })
+  })
+
+  it('ack sem log de disparo correspondente: responde ok e não atualiza nada além do atendimento', async () => {
+    filas['disparo_logs'] = [{ list: [] }]
+
+    const res = await POST(req(fixtures.message_ack_read))
+    expect(res.status).toBe(200)
+    expect(updates.filter((u) => u.tabela === 'disparo_logs')).toHaveLength(0)
+    expect(updates.filter((u) => u.tabela === 'bulk_campaigns')).toHaveLength(0)
+  })
+})

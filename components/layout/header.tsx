@@ -31,7 +31,6 @@ const routeTitles: Record<string, { title: string; subtitle?: string }> = {
   "/disparo": { title: "Disparo em Massa", subtitle: "Envio de mensagens em massa" },
   "/clientes": { title: "Clientes", subtitle: "Gestão de clientes" },
   "/vendas": { title: "Vendas", subtitle: "Histórico de vendas" },
-  "/campanhas": { title: "Campanhas", subtitle: "Incentivos e metas" },
   "/configuracoes": { title: "Configurações", subtitle: "Preferências do sistema" },
   "/ajuda": { title: "Central de Ajuda", subtitle: "Aprenda a usar o STK-CRM" },
 };

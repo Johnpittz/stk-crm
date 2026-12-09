@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import fixtures from './__fixtures__/waha-webhook.json'
-import { parseEventoWaha, mapearTipoMidiaDb, mapearCheckmark, montarConteudo, ehPlaceholderConteudo, type MensagemWaha, type AckWaha, type StatusWaha } from './waha-webhook'
+import { parseEventoWaha, mapearTipoMidiaDb, mapearCheckmark, montarConteudo, ehPlaceholderConteudo, rankAck, ackEntregue, ackLido, type MensagemWaha, type AckWaha, type StatusWaha } from './waha-webhook'
 
 describe('parseEventoWaha — LID: telefone alternativo + nome verificado (bug 26/09)', () => {
   // Payload REAL capturado via GET /api/STK-3/chats/.../messages em 26/09:
@@ -412,5 +412,34 @@ describe('parseEventoWaha — conteúdos sem texto e sem mídia [bug 30/09]', ()
     }) as MensagemWaha
     expect(montarConteudo(r)).not.toBe('')
     expect(montarConteudo(r)).toBe('[localização]')
+  })
+})
+
+describe('rankAck / limiares (Fase 4 — ack monotônico dos disparos)', () => {
+  it('ordena os acks na ordem do WhatsApp', () => {
+    expect(rankAck('error')).toBeLessThan(rankAck('pending'))
+    expect(rankAck('pending')).toBeLessThan(rankAck('server'))
+    expect(rankAck('server')).toBeLessThan(rankAck('device'))
+    expect(rankAck('device')).toBeLessThan(rankAck('read'))
+    expect(rankAck('read')).toBeLessThan(rankAck('played'))
+  })
+
+  it('null/vazio/desconhecido fica abaixo de qualquer ack (inclusive error)', () => {
+    expect(rankAck(null)).toBeLessThan(rankAck('error'))
+    expect(rankAck(undefined)).toBeLessThan(rankAck('error'))
+    expect(rankAck('')).toBeLessThan(rankAck('error'))
+    expect(rankAck('desconhecido')).toBeLessThan(rankAck('error'))
+  })
+
+  it('entregue = server ou acima; lido = read ou acima (mesma regra do checkmark)', () => {
+    expect(ackEntregue('pending')).toBe(false)
+    expect(ackEntregue('error')).toBe(false)
+    expect(ackEntregue('server')).toBe(true)
+    expect(ackEntregue('device')).toBe(true)
+    expect(ackEntregue('read')).toBe(true)
+    expect(ackLido('device')).toBe(false)
+    expect(ackLido('read')).toBe(true)
+    expect(ackLido('played')).toBe(true)
+    expect(ackLido(null)).toBe(false)
   })
 })

@@ -41,6 +41,9 @@ interface Disparo {
   status: string;
   sent: number;
   failed: number;
+  /** FASE 4 (09/12) — contadores de ack (migration 110): entregues = ack >= server, lidos = ack >= read */
+  entregues?: number;
+  lidos?: number;
   created_at: string;
   updated_at?: string;
   error_log?: string;
@@ -99,6 +102,24 @@ export function mensagemReenvio(result: {
     return `${base} ${excl} número(s) sem WhatsApp foram excluídos (falha definitiva).`;
   }
   return base;
+}
+
+/**
+ * Estatísticas do grupo somando os disparos dele. Entregues/Lidos
+ * (FASE 4, 09/12) vêm dos contadores entregues/lidos de bulk_campaigns,
+ * alimentados pelo webhook message.ack (migration 110) — antes eram
+ * cravados em 0 porque nada gravava o ack dos disparos. Disparo sem
+ * contador (antigo) conta 0.
+ */
+export function getCampanhaStats(campanha: Campanha): CampanhaStats {
+  const disparos = campanha.disparos || [];
+  return {
+    totalDisparos: disparos.length,
+    totalEnviados: disparos.reduce((sum, d) => sum + (d.sent || 0), 0),
+    totalEntregues: disparos.reduce((sum, d) => sum + (d.entregues || 0), 0),
+    totalLidos: disparos.reduce((sum, d) => sum + (d.lidos || 0), 0),
+    totalFalhas: disparos.reduce((sum, d) => sum + (d.failed || 0), 0)
+  };
 }
 
 /**
@@ -859,7 +880,7 @@ export function CampanhasConteudo({
         (campanhasData || []).map(async (campanha: any) => {
           const { data: disparos } = await supabase
             .from('bulk_campaigns')
-            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para')
+            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, entregues, lidos')
             .eq('campanha_id', campanha.id)
             .order('created_at', { ascending: false });
           return { ...campanha, disparos: disparos || [] };
@@ -869,7 +890,7 @@ export function CampanhasConteudo({
       // Disparo. Sem este agrupador, existiam no banco e sumiam daqui.
       const { data: avulsos } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para')
+        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, entregues, lidos')
         .is('campanha_id', null)
         .order('created_at', { ascending: false });
       // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
@@ -961,16 +982,6 @@ export function CampanhasConteudo({
     return () => clearInterval(interval);
   }, [logsDisparoId, campanhas, loadDisparoLogs]);
 
-  const getCampanhaStats = (campanha: Campanha): CampanhaStats => {
-    const disparos = campanha.disparos || [];
-    return {
-      totalDisparos: disparos.length,
-      totalEnviados: disparos.reduce((sum, d) => sum + (d.sent || 0), 0),
-      totalEntregues: 0,
-      totalLidos: 0,
-      totalFalhas: disparos.reduce((sum, d) => sum + (d.failed || 0), 0)
-    };
-  };
 
   // FASE 1 (08/12) — derivados da organização: lista de nova tentativa,
   // filtro por status e contagem de grupos por status (para o filtro).

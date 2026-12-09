@@ -33,7 +33,7 @@ import { executarAutomacao } from "@/lib/atendimentos/resposta-automatica";
 import { integrarChatbot } from "@/lib/atendimentos/integrar-chatbot";
 import { processarMensagemChatbot } from "@/lib/chatbot/engine";
 import { resolveLidToPhone, saveLidMapping } from "@/lib/lid-resolver";
-import { parseEventoWaha, montarConteudo, ehPlaceholderConteudo, type MensagemWaha } from "@/lib/waha-webhook";
+import { parseEventoWaha, montarConteudo, ehPlaceholderConteudo, rankAck, ackEntregue, ackLido, type MensagemWaha } from "@/lib/waha-webhook";
 import { buscarNomeContato, enviarTexto, getWahaConfig, resolverLidMultiSessao, resolverUrlMidia } from "@/lib/waha";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +50,67 @@ function getSupabase() {
     supabaseInstance = createClient(url, key);
   }
   return supabaseInstance;
+}
+
+// ==================== ACK NOS DISPAROS (Fase 4) ====================
+
+/**
+ * Propaga o ack para disparo_logs (migration 110): acha os logs do passo
+ * de envio pelo waha_message_id, sobe o ack_status de forma MONOTÔNICA
+ * (nunca rebaixa — eventos chegam fora de ordem/duplicados) e, ao cruzar
+ * os limiares (server = entregue, read = lido, semântica de
+ * lib/waha-webhook.ts), incrementa os contadores entregues/lidos de
+ * bulk_campaigns, de onde a tela de Disparo lê as estatísticas.
+ * TUDO best-effort: pré-migration as colunas não existem, a consulta
+ * erra e a função sai em silêncio (igual ao update de
+ * atendimento_mensagens, que nunca derrubou o webhook).
+ */
+async function propagarAckDisparos(
+  supabase: any,
+  whatsappMessageId: string,
+  ackNovo: string
+): Promise<void> {
+  if (!whatsappMessageId || !ackNovo) return;
+  try {
+    const { data: logs, error } = await supabase
+      .from("disparo_logs")
+      .select("id, campaign_id, ack_status")
+      .eq("waha_message_id", whatsappMessageId);
+    if (error || !logs || logs.length === 0) return;
+
+    const rankNovo = rankAck(ackNovo);
+    const deltas: Record<string, { entregues: number; lidos: number }> = {};
+    for (const log of logs) {
+      if (rankNovo <= rankAck(log.ack_status)) continue; // nunca rebaixa
+      await supabase
+        .from("disparo_logs")
+        .update({ ack_status: ackNovo })
+        .eq("id", log.id);
+      const d = deltas[log.campaign_id] || (deltas[log.campaign_id] = { entregues: 0, lidos: 0 });
+      if (!ackEntregue(log.ack_status) && ackEntregue(ackNovo)) d.entregues += 1;
+      if (!ackLido(log.ack_status) && ackLido(ackNovo)) d.lidos += 1;
+    }
+
+    for (const campaignId of Object.keys(deltas)) {
+      const d = deltas[campaignId];
+      if (d.entregues === 0 && d.lidos === 0) continue;
+      const { data: campanha } = await supabase
+        .from("bulk_campaigns")
+        .select("entregues, lidos")
+        .eq("id", campaignId)
+        .single();
+      if (!campanha) continue;
+      await supabase
+        .from("bulk_campaigns")
+        .update({
+          entregues: (campanha.entregues || 0) + d.entregues,
+          lidos: (campanha.lidos || 0) + d.lidos,
+        })
+        .eq("id", campaignId);
+    }
+  } catch (err) {
+    console.warn("[Webhook WAHA] ack em disparo_logs ignorado (best-effort):", err);
+  }
 }
 
 // ==================== UPLOAD DE MÍDIA ====================
@@ -152,11 +213,15 @@ export async function POST(request: NextRequest) {
 
     // ==================== MESSAGE.ACK ====================
     if (evento.evento === "message.ack") {
+      const supabase = getSupabase();
       // Best-effort: ignora se a coluna ack_status ainda não existir (Fase 9)
-      await getSupabase()
+      await supabase
         .from("atendimento_mensagens")
         .update({ ack_status: evento.ack })
         .eq("whatsapp_message_id", evento.whatsapp_message_id);
+      // Fase 4: o mesmo ack alimenta as estatísticas do Disparo
+      // (disparo_logs + contadores de bulk_campaigns), também best-effort.
+      await propagarAckDisparos(supabase, evento.whatsapp_message_id, evento.ack);
       return NextResponse.json({ success: true, action: "ack_updated" });
     }
 
