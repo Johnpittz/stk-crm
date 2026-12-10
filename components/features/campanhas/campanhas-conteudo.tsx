@@ -12,7 +12,7 @@ import { mapearNumerosInstancias, numeroDeOrigem } from '@/lib/marketing/origem-
 import { contatosParaMassa, mesclarContatos } from '@/lib/leads/selecionar-leads';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save, CalendarClock } from 'lucide-react';
+import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save, CalendarClock, Pencil, Clock } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 // Bug 03/10: imagem do fluxo sobe pro Storage e a lista só recebe telefones
@@ -60,6 +60,11 @@ interface Disparo {
   /** AGENDAMENTO FASE 2 (09/12) — ritmo diário (migration 111): máximo
       de contatos enviados por dia; NULL/ausente = sem ritmo (tudo de uma vez) */
   por_dia?: number | null;
+  /** AGENDAMENTO FASE 3 (10/12) — janela de horário (migration 112):
+      só envia entre janela_inicio e janela_fim (hora de SP); NULL =
+      sem janela (qualquer horário). O Postgres devolve "HH:MM:SS". */
+  janela_inicio?: string | null;
+  janela_fim?: string | null;
 }
 
 interface CampanhaStats {
@@ -232,6 +237,9 @@ export interface ResumoRevisao {
   /** AGENDAMENTO FASE 2 (09/12) — "N por dia" quando o ritmo diário
       está ativo; nulo no envio de uma vez. */
   ritmoDiario: string | null;
+  /** AGENDAMENTO FASE 3 (10/12) — "HH:MM às HH:MM" quando a janela de
+      horário está ativa; nulo quando vale qualquer horário. */
+  janelaEnvio: string | null;
 }
 
 const ROTULOS_TIPO_ENVIO: Record<ResumoRevisao['tipo'], string> = {
@@ -293,6 +301,46 @@ export function formatarAgendadoPara(valor?: string | null): string | null {
 }
 
 /**
+ * AGENDAMENTO FASE 3 (10/12) — normaliza um horário ("HH:MM" do input
+ * type=time ou "HH:MM:SS" que o Postgres devolve da coluna `time`)
+ * para "HH:MM". Inválido ou vazio retorna null.
+ */
+export function normalizarHora(valor?: string | null): string | null {
+  if (!valor) return null;
+  const m = String(valor).trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, '0')}:${m[2]}`;
+}
+
+/**
+ * AGENDAMENTO FASE 3 (10/12) — "HH:MM às HH:MM" da janela de envio;
+ * sem os dois horários válidos, retorna null (sem janela).
+ */
+export function formatarJanelaEnvio(inicio?: string | null, fim?: string | null): string | null {
+  const i = normalizarHora(inicio);
+  const f = normalizarHora(fim);
+  if (!i || !f) return null;
+  return `${i} às ${f}`;
+}
+
+/**
+ * AGENDAMENTO FASE 3 (10/12) — converte um ISO do banco para o valor
+ * do input datetime-local ("aaaa-mm-ddThh:mm", hora local de quem vê):
+ * é o pré-preenchimento do diálogo "Editar agendamento". Inválido ou
+ * vazio retorna ''.
+ */
+export function paraDatetimeLocal(valor?: string | null): string {
+  if (!valor) return '';
+  const d = new Date(valor);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
  * FASE 2 (08/12) — o resumo que o modal de revisão mostra antes de
  * confirmar (estilo Meta Ads): tudo que o usuário configurou, num só
  * lugar, para conferir antes do disparo começar de fato. Puro e testado
@@ -323,6 +371,8 @@ export function montarResumoRevisao(dados: {
   campanhaNome?: string | null;
   agendadoPara?: string | null;
   porDia?: number | null;
+  janelaInicio?: string | null;
+  janelaFim?: string | null;
 }): ResumoRevisao {
   const totalContatos =
     dados.tipoEnvio === 'avulso'
@@ -372,6 +422,7 @@ export function montarResumoRevisao(dados: {
     detalhePublico,
     agendadoPara: formatarAgendadoPara(dados.agendadoPara),
     ritmoDiario: dados.porDia && dados.porDia > 0 ? `${dados.porDia} por dia` : null,
+    janelaEnvio: formatarJanelaEnvio(dados.janelaInicio, dados.janelaFim),
   };
 }
 
@@ -442,6 +493,10 @@ export interface FormularioRetomado {
   /** AGENDAMENTO FASE 2 — ritmo diário do rascunho (migration 111);
       null = sem ritmo. */
   porDia: number | null;
+  /** AGENDAMENTO FASE 3 — janela de horário do rascunho (migration
+      112), já normalizada para "HH:MM"; null = sem janela. */
+  janelaInicio: string | null;
+  janelaFim: string | null;
   rascunhoId: string;
 }
 
@@ -546,6 +601,8 @@ export function mapearRascunhoParaFormulario(rascunho: any): FormularioRetomado 
     campanhaId: rascunho?.campanha_id ?? null,
     imagemUrl,
     porDia: Number(rascunho?.por_dia) > 0 ? Number(rascunho?.por_dia) : null,
+    janelaInicio: normalizarHora(rascunho?.janela_inicio),
+    janelaFim: normalizarHora(rascunho?.janela_fim),
     rascunhoId: String(rascunho?.id || ''),
   };
 }
@@ -678,6 +735,21 @@ export function CampanhasConteudo({
   // cota do dia e retoma no dia seguinte, até esgotar a lista.
   const [ritmoEnvio, setRitmoEnvio] = useState<'tudo' | 'aos_poucos'>('tudo');
   const [porDia, setPorDia] = useState('');
+  // AGENDAMENTO FASE 3 (10/12) — "Janela de horário" dos campos
+  // comuns: desligada é o comportamento de sempre; ligada, pede
+  // início/fim e grava `janela_inicio`/`janela_fim` — o worker só
+  // envia dentro da janela e aguarda fora dela, sem mudar o status.
+  const [janelaAtiva, setJanelaAtiva] = useState(false);
+  const [janelaInicio, setJanelaInicio] = useState('08:00');
+  const [janelaFim, setJanelaFim] = useState('18:00');
+  // AGENDAMENTO FASE 3 (10/12) — diálogo "Editar agendamento" (só
+  // disparos 'agendada'): guarda o disparo em edição e os campos do
+  // diálogo. O salvamento é um update direto em bulk_campaigns, o
+  // mesmo caminho de pararDisparo — o worker promove pela coluna.
+  const [editarAgendamentoDisparo, setEditarAgendamentoDisparo] = useState<any>(null);
+  const [editarAgendadoPara, setEditarAgendadoPara] = useState('');
+  const [editarPorDia, setEditarPorDia] = useState('');
+  const [salvandoAgendamento, setSalvandoAgendamento] = useState(false);
   // RETOMAR RASCUNHO — id da linha sendo editada (null = criando do zero)
   // e a imagem única que ela já tinha (para não re-subir sem trocar).
   const [rascunhoEmEdicaoId, setRascunhoEmEdicaoId] = useState<string | null>(null);
@@ -709,7 +781,7 @@ export function CampanhasConteudo({
     try {
       const { data } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, numbers, instancia, intervalo, intervalo_passos, delay_inicial, agendado_para, por_dia, imagem_url, error_log, created_at, message, mensagem, meta')
+        .select('id, name, status, sent, failed, numbers, instancia, intervalo, intervalo_passos, delay_inicial, agendado_para, por_dia, janela_inicio, janela_fim, imagem_url, error_log, created_at, message, mensagem, meta')
         .eq('id', disparo.id)
         .single();
       setDetalheDisparo(data || disparo);
@@ -898,7 +970,7 @@ export function CampanhasConteudo({
         (campanhasData || []).map(async (campanha: any) => {
           const { data: disparos } = await supabase
             .from('bulk_campaigns')
-            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, por_dia, entregues, lidos')
+            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, por_dia, janela_inicio, janela_fim, entregues, lidos')
             .eq('campanha_id', campanha.id)
             .order('created_at', { ascending: false });
           return { ...campanha, disparos: disparos || [] };
@@ -908,7 +980,7 @@ export function CampanhasConteudo({
       // Disparo. Sem este agrupador, existiam no banco e sumiam daqui.
       const { data: avulsos } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, por_dia, entregues, lidos')
+        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, por_dia, janela_inicio, janela_fim, entregues, lidos')
         .is('campanha_id', null)
         .order('created_at', { ascending: false });
       // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
@@ -1232,6 +1304,21 @@ export function CampanhasConteudo({
       }
     }
 
+    // AGENDAMENTO FASE 3 — janela ligada exige início e fim, com o
+    // fim DEPOIS do início: janela que vira a meia-noite (ex.: 22:00
+    // às 06:00) não é suportada nesta versão. Os inputs type=time
+    // devolvem "HH:MM" — a comparação de string é a cronológica.
+    if (janelaAtiva) {
+      if (!janelaInicio || !janelaFim) {
+        toast.error("Informe o início e o fim da janela de horário");
+        return false;
+      }
+      if (janelaFim <= janelaInicio) {
+        toast.error("O fim da janela precisa ser depois do início (janela que vira a meia-noite ainda não é suportada)");
+        return false;
+      }
+    }
+
     // Validar passos do fluxo
     if (temFluxo) {
       for (const step of fluxoSteps) {
@@ -1427,6 +1514,16 @@ export function CampanhasConteudo({
         body.por_dia = parseInt(porDia, 10);
       }
 
+      // AGENDAMENTO FASE 3 (10/12) — janela de horário: só com a
+      // janela ligada o body ganha `janela_inicio`/`janela_fim`
+      // (mesmo cuidado das Fases 1/2: sem a migration 112, criar
+      // disparo sem janela segue idêntico ao de hoje). Combina com
+      // 'enviar', com 'agendar', com 'rascunho' e com o ritmo.
+      if (janelaAtiva) {
+        body.janela_inicio = janelaInicio;
+        body.janela_fim = janelaFim;
+      }
+
       // FASE 2 (08/12) — o disparo nasce 'rascunho' e o modo 'enviar'
       // promove para 'running' na sequência (enviarDisparo), reaproveitando
       // a rota /api/bulk/send. Se a promoção falhar, o rascunho recém-
@@ -1447,6 +1544,11 @@ export function CampanhasConteudo({
         // limparia a coluna. (No insert o campo só entra no modo
         // ritmo — ver a montagem do body.)
         bodyAtualizar.por_dia = ritmoEnvio === 'aos_poucos' ? parseInt(porDia, 10) : null;
+        // AGENDAMENTO FASE 3 — idem para a janela: no update do
+        // rascunho retomado ela é regravada sempre (valores ou null),
+        // para desligar a janela no formulário limpar as colunas.
+        bodyAtualizar.janela_inicio = janelaAtiva ? janelaInicio : null;
+        bodyAtualizar.janela_fim = janelaAtiva ? janelaFim : null;
         const { data: atualizado, error: erroUpdate } = await supabase
           .from('bulk_campaigns')
           .update(bodyAtualizar)
@@ -1538,6 +1640,9 @@ export function CampanhasConteudo({
     setAgendadoPara('');
     setRitmoEnvio('tudo');
     setPorDia('');
+    setJanelaAtiva(false);
+    setJanelaInicio('08:00');
+    setJanelaFim('18:00');
     setSomenteRemarketing(false);
     setEscolhendoCampanhaRemarketing(false);
     setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '' });
@@ -1580,7 +1685,7 @@ export function CampanhasConteudo({
     try {
       const { data, error } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, message, mensagem, numbers, tipo, regra, promocao_id, campanha_id, instancia, intervalo, intervalo_passos, delay_inicial, por_dia, imagem_url, fluxo_mensagens, status')
+        .select('id, name, message, mensagem, numbers, tipo, regra, promocao_id, campanha_id, instancia, intervalo, intervalo_passos, delay_inicial, por_dia, janela_inicio, janela_fim, imagem_url, fluxo_mensagens, status')
         .eq('id', id)
         .single();
       if (error || !data) {
@@ -1618,6 +1723,11 @@ export function CampanhasConteudo({
       // manteria sem mostrar) o `por_dia` gravado.
       setRitmoEnvio(form.porDia ? 'aos_poucos' : 'tudo');
       setPorDia(form.porDia ? String(form.porDia) : '');
+      // AGENDAMENTO FASE 3 — a janela do rascunho também volta para
+      // o formulário (mesmo cuidado da Fase 2 com o `por_dia`).
+      setJanelaAtiva(!!(form.janelaInicio && form.janelaFim));
+      setJanelaInicio(form.janelaInicio || '08:00');
+      setJanelaFim(form.janelaFim || '18:00');
       setShowDisparoDialog(true);
     } catch (err) {
       console.error('Erro ao retomar rascunho:', err);
@@ -1681,6 +1791,66 @@ export function CampanhasConteudo({
     } catch (error) {
       console.error('Erro ao cancelar disparo:', error);
       toast.error('Não foi possível cancelar.');
+    }
+  };
+
+  // AGENDAMENTO FASE 3 (10/12) — EDITAR AGENDAMENTO: o disparo ainda
+  // está 'agendada' (não disparou), então mudar a data/hora é só um
+  // update na linha — o MESMO caminho das outras ações da tela
+  // (pararDisparo faz update direto em bulk_campaigns, sem rota nova).
+  // O worker não muda: ele lê `agendado_para` a cada ciclo do
+  // agendador e promove na nova hora. Se o disparo tem ritmo
+  // (`por_dia`), a cota diária é editável junto no mesmo diálogo.
+  const abrirEditarAgendamento = (disparo: any) => {
+    setEditarAgendamentoDisparo(disparo);
+    setEditarAgendadoPara(paraDatetimeLocal(disparo.agendado_para));
+    setEditarPorDia(disparo.por_dia ? String(disparo.por_dia) : '');
+  };
+
+  const salvarAgendamento = async () => {
+    if (!editarAgendamentoDisparo) return;
+    // Mesma validação da criação (Fase 1): data escolhida e no futuro.
+    if (!editarAgendadoPara) {
+      toast.error("Escolha a data e a hora do agendamento");
+      return;
+    }
+    if (new Date(editarAgendadoPara).getTime() <= Date.now()) {
+      toast.error("A data do agendamento precisa ser no futuro");
+      return;
+    }
+    const updates: any = {
+      agendado_para: new Date(editarAgendadoPara).toISOString(),
+    };
+    // O ritmo só entra no update quando o disparo já nasceu com ele
+    // (sem `por_dia` o campo nem aparece no diálogo).
+    if (editarAgendamentoDisparo.por_dia) {
+      const n = Number(editarPorDia);
+      if (!editarPorDia.trim() || !Number.isInteger(n) || n < 1) {
+        toast.error("Informe quantos contatos por dia (número inteiro, no mínimo 1)");
+        return;
+      }
+      updates.por_dia = n;
+    }
+    setSalvandoAgendamento(true);
+    try {
+      const { error } = await supabase
+        .from('bulk_campaigns')
+        .update(updates)
+        .eq('id', editarAgendamentoDisparo.id);
+      if (error) throw error;
+      toast.success(`Agendamento atualizado para ${formatarAgendadoPara(editarAgendadoPara)}`);
+      // Se o detalhe deste disparo está aberto atrás do diálogo,
+      // reflete a edição nele também (a lista recarrega logo abaixo).
+      setDetalheDisparo((prev: any) =>
+        prev && prev.id === editarAgendamentoDisparo.id ? { ...prev, ...updates } : prev,
+      );
+      setEditarAgendamentoDisparo(null);
+      loadCampanhas();
+    } catch (error) {
+      console.error('Erro ao editar agendamento:', error);
+      toast.error('Não foi possível atualizar o agendamento.');
+    } finally {
+      setSalvandoAgendamento(false);
     }
   };
 
@@ -1841,6 +2011,8 @@ export function CampanhasConteudo({
                   campanhaNome: campanhaSelecionada?.nome,
                   agendadoPara: quandoEnviar === 'agendar' ? agendadoPara : null,
                   porDia: ritmoEnvio === 'aos_poucos' ? parseInt(porDia, 10) || null : null,
+                  janelaInicio: janelaAtiva ? janelaInicio : null,
+                  janelaFim: janelaAtiva ? janelaFim : null,
                 });
                 return (
                   <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-2">
@@ -1860,6 +2032,10 @@ export function CampanhasConteudo({
                     {/* AGENDAMENTO FASE 2 — ritmo diário ativo aparece na revisão. */}
                     {resumo.ritmoDiario && (
                       <p className="text-gray-300 text-sm"><strong>Ritmo:</strong> {resumo.ritmoDiario}</p>
+                    )}
+                    {/* AGENDAMENTO FASE 3 — janela de horário ativa aparece na revisão. */}
+                    {resumo.janelaEnvio && (
+                      <p className="text-gray-300 text-sm"><strong>Janela:</strong> {resumo.janelaEnvio}</p>
                     )}
                     <p className="text-gray-300 text-sm">
                       <strong>Ritmo:</strong> 1 mensagem a cada {resumo.intervalo}s
@@ -2044,6 +2220,66 @@ export function CampanhasConteudo({
                     />
                     <p className="text-xs text-gray-500">
                       O disparo envia até esse tanto de contatos por dia e continua sozinho no dia seguinte, até acabar a lista. Cada WhatsApp também tem um teto de segurança diário (padrão: 40 envios por dia, somando todos os disparos do mesmo número) — se a cota passar do teto, naquele dia vale o teto.
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {/* AGENDAMENTO FASE 3 (10/12) — Janela de horário:
+                  também nos campos comuns (Avulso, Em Massa e
+                  Remarketing). Desligada (padrão), vale qualquer
+                  horário. Ligada, o disparo só envia entre o início
+                  e o fim escolhidos — fora da janela ele aguarda e
+                  retoma sozinho quando ela abre, sem mudar de
+                  status. Combina com "Enviar agora", com "Agendar
+                  para" e com o ritmo diário (a cota do dia só anda
+                  dentro da janela). */}
+              <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-3">
+                <Label className="text-gray-300">Janela de horário</Label>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={!janelaAtiva ? 'default' : 'outline'}
+                    onClick={() => setJanelaAtiva(false)}
+                    className={!janelaAtiva ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+                  >
+                    Qualquer horário
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={janelaAtiva ? 'default' : 'outline'}
+                    onClick={() => setJanelaAtiva(true)}
+                    className={janelaAtiva ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+                  >
+                    <Clock className="h-4 w-4 mr-1" /> Só dentro de um horário
+                  </Button>
+                </div>
+                {janelaAtiva && (
+                  <>
+                    <div className="flex items-end gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-gray-400 text-xs">Das</Label>
+                        <Input
+                          type="time"
+                          value={janelaInicio}
+                          onChange={(e) => setJanelaInicio(e.target.value)}
+                          className="bg-gray-700 border-gray-600 text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-gray-400 text-xs">Até</Label>
+                        <Input
+                          type="time"
+                          value={janelaFim}
+                          onChange={(e) => setJanelaFim(e.target.value)}
+                          className="bg-gray-700 border-gray-600 text-white"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-gray-500">
+                      Fora desse horário o disparo aguarda e continua sozinho quando a janela abre. Janelas que viram a meia-noite (ex.: 22:00 às 06:00) ainda não são suportadas — o fim precisa ser depois do início.
                     </p>
                   </>
                 )}
@@ -2951,6 +3187,10 @@ export function CampanhasConteudo({
                                     {disparo.por_dia ? (
                                       <p className="text-xs text-emerald-300 mt-1 whitespace-nowrap">📅 {disparo.por_dia}/dia</p>
                                     ) : null}
+                                    {/* AGENDAMENTO FASE 3 — selo da janela de horário na lista. */}
+                                    {formatarJanelaEnvio(disparo.janela_inicio, disparo.janela_fim) ? (
+                                      <p className="text-xs text-sky-300 mt-1 whitespace-nowrap">🕐 {formatarJanelaEnvio(disparo.janela_inicio, disparo.janela_fim)}</p>
+                                    ) : null}
                                   </TableCell>
                                   <TableCell className="text-gray-400 text-xs max-w-[150px] truncate" title={disparo.error_log || ''}>
                                     {disparo.error_log ? (
@@ -2965,6 +3205,13 @@ export function CampanhasConteudo({
                                           acontece só no fluxo de criação (revisão →
                                           "Efetuar disparo"). O rascunho salvo aparece
                                           no Painel de Envios, sem envio por aqui. */}
+                                      {/* AGENDAMENTO FASE 3 — editar o agendamento
+                                          (data/hora e ritmo) de quem ainda não disparou. */}
+                                      {disparo.status === 'agendada' && (
+                                        <Button size="sm" variant="ghost" onClick={() => abrirEditarAgendamento(disparo)} title="Editar agendamento" className="text-blue-400 hover:text-blue-300">
+                                          <Pencil className="h-4 w-4" />
+                                        </Button>
+                                      )}
                                       {(disparo.status === 'running' || disparo.status === 'processing') && (
                                         <Button size="sm" variant="ghost" onClick={() => pararDisparo(disparo.id)} className="text-red-400 hover:text-red-300">
                                           <Square className="h-4 w-4" />
@@ -3253,9 +3500,71 @@ export function CampanhasConteudo({
                 {detalheDisparo.por_dia ? (
                   <p className="text-emerald-300 text-xs">📅 Ritmo diário: {detalheDisparo.por_dia} contatos por dia</p>
                 ) : null}
+                {/* AGENDAMENTO FASE 3 — janela de horário no detalhe. */}
+                {formatarJanelaEnvio(detalheDisparo.janela_inicio, detalheDisparo.janela_fim) ? (
+                  <p className="text-sky-300 text-xs">🕐 Janela de envio: {formatarJanelaEnvio(detalheDisparo.janela_inicio, detalheDisparo.janela_fim)}</p>
+                ) : null}
+                {/* AGENDAMENTO FASE 3 — editar o agendamento pelo detalhe. */}
+                {detalheDisparo.status === 'agendada' && (
+                  <div>
+                    <Button size="sm" variant="outline" onClick={() => abrirEditarAgendamento(detalheDisparo)} className="border-gray-600 text-gray-200 hover:bg-gray-700">
+                      <Pencil className="h-4 w-4 mr-1" /> Editar agendamento
+                    </Button>
+                  </div>
+                )}
               </div>
             );
           })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* AGENDAMENTO FASE 3 (10/12) — diálogo "Editar agendamento":
+          aberto pela lista e pelo detalhe para disparos 'agendada'.
+          Data/hora pré-preenchida com o agendamento atual; o ritmo
+          (`por_dia`) só aparece quando o disparo nasceu com ele. */}
+      <Dialog open={!!editarAgendamentoDisparo} onOpenChange={(open) => { if (!open) setEditarAgendamentoDisparo(null); }}>
+        <DialogContent className="bg-gray-800 border-gray-700 text-white max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-white">Editar agendamento</DialogTitle>
+          </DialogHeader>
+          {editarAgendamentoDisparo && (
+            <div className="space-y-4">
+              <p className="text-gray-400 text-sm">{editarAgendamentoDisparo.name}</p>
+              <div className="space-y-2">
+                <Label className="text-gray-300">Data e hora do envio</Label>
+                <Input
+                  type="datetime-local"
+                  value={editarAgendadoPara}
+                  onChange={(e) => setEditarAgendadoPara(e.target.value)}
+                  className="bg-gray-700 border-gray-600 text-white"
+                />
+                <p className="text-xs text-gray-500">
+                  O disparo continua como "Agendada" e o envio começa sozinho no novo horário.
+                </p>
+              </div>
+              {editarAgendamentoDisparo.por_dia ? (
+                <div className="space-y-2">
+                  <Label className="text-gray-300">Contatos por dia (ritmo)</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={editarPorDia}
+                    onChange={(e) => setEditarPorDia(e.target.value)}
+                    className="bg-gray-700 border-gray-600 text-white"
+                  />
+                </div>
+              ) : null}
+              <div className="flex gap-2 justify-end">
+                <Button variant="ghost" onClick={() => setEditarAgendamentoDisparo(null)} className="text-gray-300 hover:text-white">
+                  Cancelar
+                </Button>
+                <Button onClick={salvarAgendamento} disabled={salvandoAgendamento} className="bg-emerald-600 hover:bg-emerald-700">
+                  Salvar agendamento
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 
