@@ -57,6 +57,9 @@ interface Disparo {
   delay_inicial?: number;
   /** AGENDAMENTO FASE 1 (09/12) — inicio programado (so com status 'agendada') */
   agendado_para?: string;
+  /** AGENDAMENTO FASE 2 (09/12) — ritmo diário (migration 111): máximo
+      de contatos enviados por dia; NULL/ausente = sem ritmo (tudo de uma vez) */
+  por_dia?: number | null;
 }
 
 interface CampanhaStats {
@@ -226,6 +229,9 @@ export interface ResumoRevisao {
   /** AGENDAMENTO FASE 1 (09/12) — "dd/mm/aaaa hh:mm" do inicio agendado;
       nulo no envio imediato. */
   agendadoPara: string | null;
+  /** AGENDAMENTO FASE 2 (09/12) — "N por dia" quando o ritmo diário
+      está ativo; nulo no envio de uma vez. */
+  ritmoDiario: string | null;
 }
 
 const ROTULOS_TIPO_ENVIO: Record<ResumoRevisao['tipo'], string> = {
@@ -316,6 +322,7 @@ export function montarResumoRevisao(dados: {
   delayInicial: number;
   campanhaNome?: string | null;
   agendadoPara?: string | null;
+  porDia?: number | null;
 }): ResumoRevisao {
   const totalContatos =
     dados.tipoEnvio === 'avulso'
@@ -364,6 +371,7 @@ export function montarResumoRevisao(dados: {
     imagemUnica: !temFluxo && dados.disparoImage?.name ? dados.disparoImage.name : null,
     detalhePublico,
     agendadoPara: formatarAgendadoPara(dados.agendadoPara),
+    ritmoDiario: dados.porDia && dados.porDia > 0 ? `${dados.porDia} por dia` : null,
   };
 }
 
@@ -431,6 +439,9 @@ export interface FormularioRetomado {
   } | null;
   campanhaId: string | null;
   imagemUrl: string | null;
+  /** AGENDAMENTO FASE 2 — ritmo diário do rascunho (migration 111);
+      null = sem ritmo. */
+  porDia: number | null;
   rascunhoId: string;
 }
 
@@ -534,6 +545,7 @@ export function mapearRascunhoParaFormulario(rascunho: any): FormularioRetomado 
         : null,
     campanhaId: rascunho?.campanha_id ?? null,
     imagemUrl,
+    porDia: Number(rascunho?.por_dia) > 0 ? Number(rascunho?.por_dia) : null,
     rascunhoId: String(rascunho?.id || ''),
   };
 }
@@ -660,6 +672,12 @@ export function CampanhasConteudo({
   // UTC acontece só na gravação (criarDisparo).
   const [quandoEnviar, setQuandoEnviar] = useState<'agora' | 'agendar'>('agora');
   const [agendadoPara, setAgendadoPara] = useState('');
+  // AGENDAMENTO FASE 2 (09/12) — "Ritmo de envio" dos campos comuns:
+  // 'tudo' é o comportamento de sempre; 'aos_poucos' pede quantos
+  // contatos por dia e grava `por_dia` — o worker pausa ao bater a
+  // cota do dia e retoma no dia seguinte, até esgotar a lista.
+  const [ritmoEnvio, setRitmoEnvio] = useState<'tudo' | 'aos_poucos'>('tudo');
+  const [porDia, setPorDia] = useState('');
   // RETOMAR RASCUNHO — id da linha sendo editada (null = criando do zero)
   // e a imagem única que ela já tinha (para não re-subir sem trocar).
   const [rascunhoEmEdicaoId, setRascunhoEmEdicaoId] = useState<string | null>(null);
@@ -691,7 +709,7 @@ export function CampanhasConteudo({
     try {
       const { data } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, numbers, instancia, intervalo, intervalo_passos, delay_inicial, agendado_para, imagem_url, error_log, created_at, message, mensagem, meta')
+        .select('id, name, status, sent, failed, numbers, instancia, intervalo, intervalo_passos, delay_inicial, agendado_para, por_dia, imagem_url, error_log, created_at, message, mensagem, meta')
         .eq('id', disparo.id)
         .single();
       setDetalheDisparo(data || disparo);
@@ -880,7 +898,7 @@ export function CampanhasConteudo({
         (campanhasData || []).map(async (campanha: any) => {
           const { data: disparos } = await supabase
             .from('bulk_campaigns')
-            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, entregues, lidos')
+            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, por_dia, entregues, lidos')
             .eq('campanha_id', campanha.id)
             .order('created_at', { ascending: false });
           return { ...campanha, disparos: disparos || [] };
@@ -890,7 +908,7 @@ export function CampanhasConteudo({
       // Disparo. Sem este agrupador, existiam no banco e sumiam daqui.
       const { data: avulsos } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, entregues, lidos')
+        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, por_dia, entregues, lidos')
         .is('campanha_id', null)
         .order('created_at', { ascending: false });
       // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
@@ -1204,6 +1222,16 @@ export function CampanhasConteudo({
       }
     }
 
+    // AGENDAMENTO FASE 2 — ritmo "aos poucos" exige a cota diária:
+    // número inteiro de contatos por dia, no mínimo 1.
+    if (ritmoEnvio === 'aos_poucos') {
+      const n = Number(porDia);
+      if (!porDia.trim() || !Number.isInteger(n) || n < 1) {
+        toast.error("Informe quantos contatos por dia (número inteiro, no mínimo 1)");
+        return false;
+      }
+    }
+
     // Validar passos do fluxo
     if (temFluxo) {
       for (const step of fluxoSteps) {
@@ -1389,6 +1417,16 @@ export function CampanhasConteudo({
         body.agendado_para = new Date(agendadoPara).toISOString();
       }
 
+      // AGENDAMENTO FASE 2 (09/12) — ritmo diário: só no modo "aos
+      // poucos" o body ganha `por_dia`. Nos outros modos o campo nem
+      // entra — sem a migration 111 aplicada, criar disparo segue
+      // idêntico ao de hoje (mesmo cuidado da Fase 1). Vale combinado
+      // com 'enviar', com 'agendar' e com 'rascunho': o ritmo é do
+      // disparo, não do momento do envio.
+      if (ritmoEnvio === 'aos_poucos') {
+        body.por_dia = parseInt(porDia, 10);
+      }
+
       // FASE 2 (08/12) — o disparo nasce 'rascunho' e o modo 'enviar'
       // promove para 'running' na sequência (enviarDisparo), reaproveitando
       // a rota /api/bulk/send. Se a promoção falhar, o rascunho recém-
@@ -1403,6 +1441,12 @@ export function CampanhasConteudo({
         const bodyAtualizar: any = { ...body };
         delete bodyAtualizar.sent;
         delete bodyAtualizar.failed;
+        // AGENDAMENTO FASE 2 — no update de um rascunho retomado o
+        // ritmo é regravado sempre (valor ou null): sem isso, desligar
+        // o "aos poucos" num rascunho que nasceu com ritmo não
+        // limparia a coluna. (No insert o campo só entra no modo
+        // ritmo — ver a montagem do body.)
+        bodyAtualizar.por_dia = ritmoEnvio === 'aos_poucos' ? parseInt(porDia, 10) : null;
         const { data: atualizado, error: erroUpdate } = await supabase
           .from('bulk_campaigns')
           .update(bodyAtualizar)
@@ -1492,6 +1536,8 @@ export function CampanhasConteudo({
     setMostrarRevisao(false);
     setQuandoEnviar('agora');
     setAgendadoPara('');
+    setRitmoEnvio('tudo');
+    setPorDia('');
     setSomenteRemarketing(false);
     setEscolhendoCampanhaRemarketing(false);
     setNovoDisparo({ nome: '', mensagem: '', instanceName: '', phone_from: '', intervalo: 5, intervalo_passos: 2, delay_inicial: 0, promocao_id: '', telefone_avulso: '' });
@@ -1534,7 +1580,7 @@ export function CampanhasConteudo({
     try {
       const { data, error } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, message, mensagem, numbers, tipo, regra, promocao_id, campanha_id, instancia, intervalo, intervalo_passos, delay_inicial, imagem_url, fluxo_mensagens, status')
+        .select('id, name, message, mensagem, numbers, tipo, regra, promocao_id, campanha_id, instancia, intervalo, intervalo_passos, delay_inicial, por_dia, imagem_url, fluxo_mensagens, status')
         .eq('id', id)
         .single();
       if (error || !data) {
@@ -1567,6 +1613,11 @@ export function CampanhasConteudo({
       setCampanhaSelecionada(campanha);
       setRascunhoEmEdicaoId(form.rascunhoId);
       setRascunhoImagemUrl(form.imagemUrl);
+      // AGENDAMENTO FASE 2 — o ritmo do rascunho volta para o
+      // formulário: sem isso, retomar e reenviar perderia (ou
+      // manteria sem mostrar) o `por_dia` gravado.
+      setRitmoEnvio(form.porDia ? 'aos_poucos' : 'tudo');
+      setPorDia(form.porDia ? String(form.porDia) : '');
       setShowDisparoDialog(true);
     } catch (err) {
       console.error('Erro ao retomar rascunho:', err);
@@ -1789,6 +1840,7 @@ export function CampanhasConteudo({
                   delayInicial: novoDisparo.delay_inicial,
                   campanhaNome: campanhaSelecionada?.nome,
                   agendadoPara: quandoEnviar === 'agendar' ? agendadoPara : null,
+                  porDia: ritmoEnvio === 'aos_poucos' ? parseInt(porDia, 10) || null : null,
                 });
                 return (
                   <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-2">
@@ -1804,6 +1856,10 @@ export function CampanhasConteudo({
                     {/* AGENDAMENTO FASE 1 — agendado: a data/hora aparece na revisão. */}
                     {resumo.agendadoPara && (
                       <p className="text-gray-300 text-sm"><strong>Agendado para:</strong> {resumo.agendadoPara}</p>
+                    )}
+                    {/* AGENDAMENTO FASE 2 — ritmo diário ativo aparece na revisão. */}
+                    {resumo.ritmoDiario && (
+                      <p className="text-gray-300 text-sm"><strong>Ritmo:</strong> {resumo.ritmoDiario}</p>
                     )}
                     <p className="text-gray-300 text-sm">
                       <strong>Ritmo:</strong> 1 mensagem a cada {resumo.intervalo}s
@@ -1940,6 +1996,54 @@ export function CampanhasConteudo({
                     />
                     <p className="text-xs text-gray-500">
                       O disparo fica salvo como "Agendada" e o envio começa sozinho nesse horário.
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {/* AGENDAMENTO FASE 2 (09/12) — Ritmo de envio: também
+                  nos campos comuns (Avulso, Em Massa e Remarketing).
+                  "Enviar tudo de uma vez" é o padrão e não muda nada;
+                  "Enviar aos poucos" pede a cota de contatos por dia e
+                  grava `por_dia` — o worker pausa ao bater a cota e
+                  retoma sozinho no dia seguinte, até acabar a lista.
+                  Combina com "Enviar agora" e com "Agendar para": o
+                  caso é a planilha grande (ex.: 1000 números na semana). */}
+              <div className="bg-gray-700/30 rounded-lg p-4 border border-gray-600 space-y-3">
+                <Label className="text-gray-300">Ritmo de envio</Label>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={ritmoEnvio === 'tudo' ? 'default' : 'outline'}
+                    onClick={() => setRitmoEnvio('tudo')}
+                    className={ritmoEnvio === 'tudo' ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+                  >
+                    Enviar tudo de uma vez
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={ritmoEnvio === 'aos_poucos' ? 'default' : 'outline'}
+                    onClick={() => setRitmoEnvio('aos_poucos')}
+                    className={ritmoEnvio === 'aos_poucos' ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
+                  >
+                    Enviar aos poucos
+                  </Button>
+                </div>
+                {ritmoEnvio === 'aos_poucos' && (
+                  <>
+                    <Input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={porDia}
+                      onChange={(e) => setPorDia(e.target.value)}
+                      placeholder="Contatos por dia (ex.: 40)"
+                      className="bg-gray-700 border-gray-600 text-white"
+                    />
+                    <p className="text-xs text-gray-500">
+                      O disparo envia até esse tanto de contatos por dia e continua sozinho no dia seguinte, até acabar a lista. Cada WhatsApp também tem um teto de segurança diário (padrão: 40 envios por dia, somando todos os disparos do mesmo número) — se a cota passar do teto, naquele dia vale o teto.
                     </p>
                   </>
                 )}
@@ -2843,6 +2947,10 @@ export function CampanhasConteudo({
                                     {disparo.status === 'agendada' && disparo.agendado_para && (
                                       <p className="text-xs text-blue-300 mt-1 whitespace-nowrap">🗓 {formatarAgendadoPara(disparo.agendado_para)}</p>
                                     )}
+                                    {/* AGENDAMENTO FASE 2 — selo do ritmo diário na lista. */}
+                                    {disparo.por_dia ? (
+                                      <p className="text-xs text-emerald-300 mt-1 whitespace-nowrap">📅 {disparo.por_dia}/dia</p>
+                                    ) : null}
                                   </TableCell>
                                   <TableCell className="text-gray-400 text-xs max-w-[150px] truncate" title={disparo.error_log || ''}>
                                     {disparo.error_log ? (
@@ -3141,6 +3249,10 @@ export function CampanhasConteudo({
                 {detalheDisparo.status === 'agendada' && detalheDisparo.agendado_para && (
                   <p className="text-blue-300 text-xs">🗓 Agendado para: {formatarAgendadoPara(detalheDisparo.agendado_para)}</p>
                 )}
+                {/* AGENDAMENTO FASE 2 — ritmo diário no detalhe. */}
+                {detalheDisparo.por_dia ? (
+                  <p className="text-emerald-300 text-xs">📅 Ritmo diário: {detalheDisparo.por_dia} contatos por dia</p>
+                ) : null}
               </div>
             );
           })()}
