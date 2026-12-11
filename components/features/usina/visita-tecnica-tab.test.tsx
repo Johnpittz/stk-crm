@@ -83,7 +83,14 @@ function builder() {
 }
 
 vi.mock("@/lib/supabase/client", () => ({
-  createClient: () => ({ from: () => builder() }),
+  createClient: () => ({
+    from: () => builder(),
+    auth: {
+      getSession: async () => ({
+        data: { session: { access_token: "token-teste" } },
+      }),
+    },
+  }),
 }));
 
 import { VisitaTecnicaTab, ITENS_VISITA } from "./visita-tecnica-tab";
@@ -146,13 +153,117 @@ describe("VisitaTecnicaTab — checklist", () => {
     expect(screen.getByText("1/6 completo")).toBeTruthy();
   });
 
-  it("botão Adicionar foto vem desabilitado com o aviso de upload em construção", () => {
+  it("itens de foto têm botão Adicionar foto HABILITADO e nada de 'em construção' (bloco 4)", () => {
     render(<VisitaTecnicaTab clienteId="cli-1" />);
-    const btn = screen.getByRole("button", {
-      name: /adicionar foto/i,
-    }) as HTMLButtonElement;
-    expect(btn.disabled).toBeTruthy();
-    expect(screen.getByText(/upload em construção/i)).toBeTruthy();
+    // telhado, quadro, fachada e conta aceitam foto
+    for (const rotulo of [
+      /adicionar foto \(fotos do telhado\)/i,
+      /adicionar foto \(fotos do quadro/i,
+      /adicionar foto \(foto da fachada\)/i,
+      /adicionar foto \(última conta/i,
+    ]) {
+      const btn = screen.getByRole("button", { name: rotulo }) as HTMLButtonElement;
+      expect(btn.disabled).toBeFalsy();
+    }
+    // medida e observações são texto: sem botão de foto neles
+    expect(screen.getAllByRole("button", { name: /adicionar foto/i }).length).toBe(4);
+    expect(screen.queryByText(/em construção/i)).toBeNull();
+  });
+});
+
+describe("VisitaTecnicaTab — fotos (bloco 4)", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, opts: any) => {
+        if (String(url).includes("/visita-fotos") && opts?.method === "POST") {
+          return {
+            ok: true,
+            json: async () => ({
+              caminho: "cli-1/visita/fotos_telhado/123-telhado.jpg",
+              nome: "telhado.jpg",
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({}) };
+      })
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("enviar foto chama a rota, lista a foto, marca o item e o Salvar grava dados.fotos", async () => {
+    render(<VisitaTecnicaTab clienteId="cli-1" />);
+    await aguardarPronto();
+    fireEvent.click(
+      screen.getByRole("button", { name: /adicionar foto \(fotos do telhado\)/i })
+    );
+    const input = screen.getByLabelText(/arquivo da foto/i) as HTMLInputElement;
+    const arquivo = new File(["conteudo"], "telhado.jpg", { type: "image/jpeg" });
+    fireEvent.change(input, { target: { files: [arquivo] } });
+
+    // a foto aparece na lista do item e o item é marcado como feito
+    expect(await screen.findByText("telhado.jpg")).toBeTruthy();
+    expect(screen.getByText("1/6 completo")).toBeTruthy();
+    const chamada = (fetch as any).mock.calls.find(([u]: [string]) =>
+      String(u).includes("/api/clientes/cli-1/visita-fotos")
+    );
+    expect(chamada).toBeTruthy();
+    expect(chamada[1].headers.Authorization).toBe("Bearer token-teste");
+
+    fireEvent.click(botaoSalvar());
+    await waitFor(() => expect(supabaseMock.inserts.length).toBe(1));
+    const fotos = supabaseMock.inserts[0].dados.fotos;
+    expect(fotos.fotos_telhado).toHaveLength(1);
+    expect(fotos.fotos_telhado[0].caminho).toBe(
+      "cli-1/visita/fotos_telhado/123-telhado.jpg"
+    );
+    expect(fotos.fotos_telhado[0].nome).toBe("telhado.jpg");
+  });
+
+  it("visita salva com fotos reabre listando as fotos do item", async () => {
+    supabaseMock.linhas = [
+      {
+        id: "reg-9",
+        cliente_id: "cli-1",
+        linha: "visita_tecnica",
+        dados: {
+          itens: { foto_fachada: true },
+          notas: {},
+          fotos: {
+            foto_fachada: [
+              {
+                caminho: "cli-1/visita/foto_fachada/9-fachada.jpg",
+                nome: "fachada.jpg",
+                em: "2026-12-10T10:00:00.000Z",
+              },
+            ],
+          },
+        },
+      },
+    ];
+    render(<VisitaTecnicaTab clienteId="cli-1" />);
+    expect(await screen.findByText("fachada.jpg")).toBeTruthy();
+    // remover a foto tira ela da tela (e do próximo Salvar)
+    fireEvent.click(
+      screen.getByRole("button", { name: /remover foto fachada\.jpg/i })
+    );
+    expect(screen.queryByText("fachada.jpg")).toBeNull();
+  });
+
+  it("arquivo inválido é recusado na tela, sem chamar a rota", async () => {
+    render(<VisitaTecnicaTab clienteId="cli-1" />);
+    await aguardarPronto();
+    fireEvent.click(
+      screen.getByRole("button", { name: /adicionar foto \(foto da fachada\)/i })
+    );
+    const input = screen.getByLabelText(/arquivo da foto/i) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File(["x"], "notas.txt", { type: "text/plain" })] },
+    });
+    expect(await screen.findByText(/envie uma imagem/i)).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

@@ -48,6 +48,8 @@ import {
 import { TabLinhaSimples, TabGestaoFatura } from "@/components/features/clientes/tabs-linhas";
 import { EstudoUsinaTab } from "@/components/features/usina/estudo-usina-tab";
 import { VisitaTecnicaTab } from "@/components/features/usina/visita-tecnica-tab";
+import { PosVendaUsina } from "@/components/features/usina/pos-venda-usina";
+import { aplicarEtapaPosVenda } from "@/lib/usina/pos-venda";
 import {
   LINHAS_PASTA,
   type LinhaId,
@@ -312,6 +314,36 @@ export default function ClienteDetalhePage() {
     usina: [],
   });
 
+  // 11/12/2026 — bloco 3 (usina): nome/contato do vendedor responsável
+  // para a proposta em PDF (profiles do vendedor_responsavel_id).
+  const [vendedorEstudo, setVendedorEstudo] = useState<{
+    nome?: string | null;
+    contato?: string | null;
+  }>({});
+  useEffect(() => {
+    const vid = cliente?.vendedor_responsavel_id;
+    if (!vid) {
+      setVendedorEstudo({});
+      return;
+    }
+    let vivo = true;
+    supabase
+      .from("profiles")
+      .select("nome_completo, telefone")
+      .eq("id", vid)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!vivo || !data) return;
+        setVendedorEstudo({
+          nome: (data as { nome_completo?: string | null }).nome_completo ?? null,
+          contato: (data as { telefone?: string | null }).telefone ?? null,
+        });
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [supabase, cliente?.vendedor_responsavel_id]);
+
   // ─── Load client ───
 
   useEffect(() => {
@@ -447,7 +479,16 @@ export default function ClienteDetalhePage() {
 
   // 12/10 — CRUD das linhas da pasta (eletroposto/sigma/bess/gestao_fatura)
   const salvarLinha = useCallback(
-    async (linha: LinhaId, dados: Record<string, unknown>, id?: string) => {
+    async (linha: LinhaId, dadosIn: Record<string, unknown>, id?: string) => {
+      // 11/12/2026 — bloco 5 (usina): carimba a data da mudança de etapa
+      // pós-venda e preserva o histórico (lib/usina/pos-venda).
+      const dados =
+        linha === "usina"
+          ? aplicarEtapaPosVenda(
+              (linhasCliente.usina ?? []).find((r) => r.id === id)?.dados,
+              dadosIn
+            )
+          : dadosIn;
       try {
         if (id) {
           const { data } = await supabase
@@ -481,7 +522,7 @@ export default function ClienteDetalhePage() {
         console.error("Erro ao salvar linha da pasta:", e);
       }
     },
-    [supabase, clienteId]
+    [supabase, clienteId, linhasCliente]
   );
 
   const excluirLinha = useCallback(
@@ -674,6 +715,24 @@ export default function ClienteDetalhePage() {
           <TabReciee faturas={faturasReciee} analises={analisesReciee} totalFaturas={recieeTotalFaturas} totalAnalises={recieeTotalAnalises} valorEstimado={recieeValorEstimado} expandedFatura={expandedFatura} toggleFatura={toggleFatura} clienteId={clienteId} router={router} />
         )}
 
+        {/* 11/12/2026 — bloco 5: trilho das etapas pós-venda acima do registro da usina */}
+        {!tabLoading && activeTab === "usina" && linhasCliente.usina[0] && (
+          <div className="mb-4">
+            <PosVendaUsina
+              etapaAtual={
+                linhasCliente.usina[0].dados?.etapa_pos_venda
+                  ? String(linhasCliente.usina[0].dados.etapa_pos_venda)
+                  : null
+              }
+              etapaDesde={
+                linhasCliente.usina[0].dados?.etapa_pos_venda_em
+                  ? String(linhasCliente.usina[0].dados.etapa_pos_venda_em)
+                  : null
+              }
+            />
+          </div>
+        )}
+
         {!tabLoading &&
           (activeTab === "eletroposto" ||
             activeTab === "sigma" ||
@@ -689,7 +748,12 @@ export default function ClienteDetalhePage() {
           )}
 
         {!tabLoading && activeTab === "estudo_usina" && (
-          <EstudoUsinaTab cliente={cliente} clienteId={clienteId} />
+          <EstudoUsinaTab
+            cliente={cliente}
+            clienteId={clienteId}
+            vendedorNome={vendedorEstudo.nome}
+            vendedorContato={vendedorEstudo.contato}
+          />
         )}
 
         {!tabLoading && activeTab === "visita_tecnica" && (

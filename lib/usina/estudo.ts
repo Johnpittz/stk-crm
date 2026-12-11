@@ -6,6 +6,17 @@
  * Testado em lib/usina/estudo.test.ts.
  */
 
+/** Simulação de financiamento genérico gravada junto do estudo (bloco 2). */
+export interface FinanciamentoEstudo {
+  valorFinanciadoR: number;
+  /** taxa de juros ao mês, em %. */
+  taxaMesPct: number;
+  prazoMeses: number;
+  carenciaMeses: number;
+  /** parcela calculada por lib/usina/financiamento (tabela Price). */
+  parcelaR: number;
+}
+
 export interface EstudoUsina {
   geradoEm: string;
   consumoMensalKwh: number;
@@ -13,8 +24,25 @@ export interface EstudoUsina {
   metaPct: number;
   modulo: { marca: string; modelo: string; wp: number };
   inversor?: { marca: string; modelo: string; kw: number } | null;
-  /** preço digitado à mão pelo vendedor (placeholder — pode ser null). */
+  /**
+   * PREÇO EFETIVO do pacote (base + extras) — é o que alimenta payback,
+   * PDF e funil. Desde o bloco 1 (11/12/2026) a base pode vir da tabela
+   * sugerida (lib/usina/precos) quando o vendedor não digita o valor.
+   */
   precoKitR?: number | null;
+  /** base usada no preço efetivo (manual ou sugerida), sem os extras. */
+  precoBaseR?: number | null;
+  /** preço que a tabela sugeriu para a potência (comparação na tela). */
+  precoSugeridoR?: number | null;
+  /** de onde veio a base: digitada pelo vendedor ou tabela sugerida. */
+  precoOrigem?: "manual" | "sugerido" | null;
+  /** extras somados (instalação/estrutura/homologação), em R$. */
+  extrasR?: number | null;
+  /** simulação de financiamento, quando o vendedor preencheu (bloco 2). */
+  financiamento?: FinanciamentoEstudo | null;
+  /** vendedor responsável (nome/contato) — vai para a proposta (bloco 3). */
+  vendedorNome?: string | null;
+  vendedorContato?: string | null;
   observacao?: string;
   resultado: {
     kwpNecessario: number;

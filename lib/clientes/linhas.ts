@@ -8,6 +8,8 @@
  * Os dados moram em `cliente_pasta_linhas.dados` (JSONB).
  */
 
+import { ETAPAS_POS_VENDA_USINA } from "../usina/pos-venda";
+
 export type LinhaId =
   | "eletroposto"
   | "sigma"
@@ -152,6 +154,16 @@ export const LINHAS_PASTA: LinhaPasta[] = [
       },
       { nome: "geracao_mensal_kwh", label: "Geração média/mês (kWh)", tipo: "numero" },
       { nome: "economia_mensal", label: "Economia estimada/mês", tipo: "moeda" },
+      // 11/12/2026 — USINA MÍNIMO ACEITÁVEL, bloco 5: etapas pós-venda
+      // manuais (lib/usina/pos-venda). A data da mudança é carimbada
+      // automaticamente ao salvar (aplicarEtapaPosVenda na página).
+      {
+        nome: "etapa_pos_venda",
+        label: "Etapa pós-venda",
+        tipo: "select",
+        opcoes: [...ETAPAS_POS_VENDA_USINA],
+      },
+      { nome: "etapa_pos_venda_em", label: "Etapa desde", tipo: "data" },
       { nome: "observacoes", label: "Observações", tipo: "texto" },
     ],
   },
@@ -236,6 +248,10 @@ export function validarLinha(linha: LinhaId, dados: Record<string, unknown>): st
     if (kwp === null) erros.push("Potência (kWp) é obrigatória.");
     else if (kwp <= 0) erros.push("Potência (kWp) deve ser maior que zero.");
     if (!String(dados.status ?? "").trim()) erros.push("Status é obrigatório.");
+    const etapa = String(dados.etapa_pos_venda ?? "").trim();
+    if (etapa && !(ETAPAS_POS_VENDA_USINA as readonly string[]).includes(etapa)) {
+      erros.push("Etapa pós-venda inválida.");
+    }
   }
 
   if (linha === "gestao_fatura") {

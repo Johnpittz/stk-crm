@@ -116,6 +116,56 @@ describe("EstudoUsinaTab — ações", () => {
     expect(salvo.estudo).toBeTruthy();
   });
 
+  it("sem valor digitado, usa o preço SUGERIDO da tabela e o Salvar grava o total (bloco 1)", async () => {
+    montar();
+    fireEvent.change(screen.getByLabelText(/módulo/i), { target: { value: "1" } }); // Honor 550 Wp
+    fireEvent.change(screen.getByLabelText(/tarifa/i), { target: { value: "0,95" } });
+    // 8,25 kWp cai na faixa >6–10 (4.100/kWp) → sugerido 33.825
+    expect(screen.getByText(/sugerido pela tabela/i)).toBeTruthy();
+    expect(screen.getAllByText(/33\.825/).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /salvar estudo/i }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const body = JSON.parse((fetch as any).mock.calls[0][1].body);
+    const salvo = JSON.parse(body.usina);
+    expect(salvo.estudo.precoOrigem).toBe("sugerido");
+    expect(salvo.estudo.precoSugeridoR).toBe(33825);
+    expect(salvo.estudo.precoKitR).toBe(33825); // total efetivo (payback/PDF/funil)
+    expect(salvo.estudo.resultado.paybackAnos).toBeGreaterThan(0);
+  });
+
+  it("valor manual prevalece e extras somam ao total (bloco 1)", async () => {
+    montar();
+    fireEvent.change(screen.getByLabelText(/tarifa/i), { target: { value: "0,95" } });
+    fireEvent.change(screen.getByLabelText(/valor do pacote/i), { target: { value: "20000" } });
+    fireEvent.change(screen.getByLabelText(/extras/i), { target: { value: "1500" } });
+    fireEvent.click(screen.getByRole("button", { name: /salvar estudo/i }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const body = JSON.parse((fetch as any).mock.calls[0][1].body);
+    const salvo = JSON.parse(body.usina);
+    expect(salvo.estudo.precoOrigem).toBe("manual");
+    expect(salvo.estudo.precoBaseR).toBe(20000);
+    expect(salvo.estudo.extrasR).toBe(1500);
+    expect(salvo.estudo.precoKitR).toBe(21500);
+  });
+
+  it("financiamento: taxa+prazo mostram a parcela e o Salvar grava a simulação (bloco 2)", async () => {
+    montar();
+    fireEvent.change(screen.getByLabelText(/tarifa/i), { target: { value: "0,95" } });
+    fireEvent.change(screen.getByLabelText(/taxa de juros/i), { target: { value: "1,49" } });
+    fireEvent.change(screen.getByLabelText(/prazo/i), { target: { value: "60" } });
+    expect(screen.getAllByText(/financiado:/i).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /salvar estudo/i }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const body = JSON.parse((fetch as any).mock.calls[0][1].body);
+    const salvo = JSON.parse(body.usina);
+    expect(salvo.estudo.financiamento.prazoMeses).toBe(60);
+    expect(salvo.estudo.financiamento.taxaMesPct).toBeCloseTo(1.49);
+    expect(salvo.estudo.financiamento.parcelaR).toBeGreaterThan(0);
+    expect(salvo.estudo.financiamento.valorFinanciadoR).toBe(salvo.estudo.precoKitR);
+  });
+
   it("Enviar para o funil cria a oportunidade com o resumo do estudo", async () => {
     //1º GET (checagem de duplicata) devolve lista vazia; POST cria.
     (fetch as any).mockImplementation((url: string, opts: any) => {

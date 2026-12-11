@@ -1,6 +1,7 @@
 "use client";
 /**
  * 25/11/2026 — Fase2-C: ABA "VISITA TÉCNICA" da pasta do cliente.
+ * 11/12/2026 — USINA MÍNIMO ACEITÁVEL, bloco 4: FOTOS da visita.
  *
  * Checklist da visita técnica de usina solar (no espírito do checklist de
  * homologação da Reonic): itens típicos com checkbox + nota opcional,
@@ -19,24 +20,36 @@
  *     CHECK (linha IN ('eletroposto','sigma','bess','gestao_fatura',
  *                      'mercado_livre','usina','visita_tecnica'));
  *
- * UPLOAD DE FOTOS: a análise de conta só guarda arquivo no bucket privado
- * "faturas-contas" pelo servidor (service role) e o endpoint é específico
- * de fatura — não dá pra reusar sem criar rota nova. Enquanto isso o
- * botão fica desabilitado com o aviso de "upload em construção".
+ * FOTOS (bloco 4): os itens telhado/quadro/fachada/conta aceitam foto.
+ * O arquivo sobe pela rota /api/clientes/[id]/visita-fotos (service role
+ * no servidor — o bucket `faturas-contas` é privado) e a referência
+ * { caminho, nome, em } é gravada em dados.fotos no Salvar, junto do
+ * checklist. Regras puras em lib/usina/visita-fotos.ts.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ClipboardCheck,
+  Eye,
   ImagePlus,
   Loader2,
   MapPin,
   Save,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
 import type { LinhaId } from "@/lib/clientes/linhas";
+import {
+  adicionarFoto,
+  fotosDe,
+  itemAceitaFoto,
+  removerFoto,
+  validarArquivoFoto,
+  type FotoVisita,
+  type FotosVisita,
+} from "@/lib/usina/visita-fotos";
 
 /** linha textual nova na pasta do cliente (mesma tabela, sem migration). */
 export const LINHA_VISITA: LinhaId = "visita_tecnica";
@@ -74,13 +87,31 @@ function textosDe(origem: unknown): Record<string, string> {
   return saida;
 }
 
+/** Bearer do usuário logado para as rotas de foto (padrão das rotas de fatura). */
+async function cabecalhosAuth(): Promise<Record<string, string>> {
+  try {
+    const supabase = createClient() as unknown as {
+      auth?: { getSession?: () => Promise<{ data?: { session?: { access_token?: string } | null } }> };
+    };
+    const resp = await supabase.auth?.getSession?.();
+    const token = resp?.data?.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function VisitaTecnicaTab({ clienteId }: VisitaTecnicaTabProps) {
   const [itens, setItens] = useState<Record<string, boolean>>({});
   const [notas, setNotas] = useState<Record<string, string>>({});
+  const [fotos, setFotos] = useState<FotosVisita>({});
   const [registroId, setRegistroId] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
+  const [enviandoItem, setEnviandoItem] = useState<string | null>(null);
   const [aviso, setAviso] = useState<{ ok: boolean; texto: string } | null>(null);
+  const inputFotoRef = useRef<HTMLInputElement | null>(null);
+  const itemFotoRef = useRef<string | null>(null);
 
   // reabre o que já foi salvo na visita anterior
   useEffect(() => {
@@ -102,6 +133,7 @@ export function VisitaTecnicaTab({ clienteId }: VisitaTecnicaTabProps) {
         setRegistroId(ultima.id ? String(ultima.id) : null);
         setItens(boolsDe(ultima.dados?.itens));
         setNotas(textosDe(ultima.dados?.notas));
+        setFotos(fotosDe(ultima.dados));
       } catch {
         // sem leitura, o checklist começa em branco
       } finally {
@@ -117,6 +149,70 @@ export function VisitaTecnicaTab({ clienteId }: VisitaTecnicaTabProps) {
   const total = ITENS_VISITA.length;
   const completo = feitos === total;
 
+  const escolherFoto = (itemId: string) => {
+    itemFotoRef.current = itemId;
+    inputFotoRef.current?.click();
+  };
+
+  const aoEscolherArquivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0] ?? null;
+    e.target.value = ""; // permite escolher o mesmo arquivo de novo
+    const itemId = itemFotoRef.current;
+    if (!arquivo || !itemId || enviandoItem) return;
+    const erros = validarArquivoFoto(arquivo);
+    if (erros.length > 0) {
+      setAviso({ ok: false, texto: erros[0] });
+      return;
+    }
+    setEnviandoItem(itemId);
+    setAviso(null);
+    try {
+      const fd = new FormData();
+      fd.append("arquivo", arquivo);
+      fd.append("item", itemId);
+      const res = await fetch(`/api/clientes/${clienteId}/visita-fotos`, {
+        method: "POST",
+        headers: await cabecalhosAuth(),
+        body: fd,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || "upload");
+      const foto: FotoVisita = {
+        caminho: String(json.caminho),
+        nome: String(json.nome || arquivo.name),
+        em: new Date().toISOString(),
+      };
+      setFotos((atual) => adicionarFoto(atual, itemId, foto));
+      // foto anexada = item levantado na visita
+      setItens((atual) => ({ ...atual, [itemId]: true }));
+      setAviso({
+        ok: true,
+        texto: "✓ Foto anexada — clique em Salvar Checklist para gravar",
+      });
+    } catch {
+      setAviso({ ok: false, texto: "Não foi possível enviar a foto — tente de novo." });
+    } finally {
+      setEnviandoItem(null);
+    }
+  };
+
+  const verFoto = async (foto: FotoVisita) => {
+    try {
+      const res = await fetch(
+        `/api/clientes/${clienteId}/visita-fotos?caminho=${encodeURIComponent(foto.caminho)}`,
+        { headers: await cabecalhosAuth() }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.url) {
+        window.open(json.url, "_blank", "noopener");
+        return;
+      }
+      throw new Error("sem url");
+    } catch {
+      setAviso({ ok: false, texto: "Não foi possível abrir a foto agora." });
+    }
+  };
+
   const salvar = useCallback(async () => {
     if (salvando) return;
     setSalvando(true);
@@ -124,6 +220,7 @@ export function VisitaTecnicaTab({ clienteId }: VisitaTecnicaTabProps) {
     const dados = {
       itens,
       notas,
+      fotos,
       salvoEm: new Date().toISOString(),
     };
     try {
@@ -154,7 +251,7 @@ export function VisitaTecnicaTab({ clienteId }: VisitaTecnicaTabProps) {
     } finally {
       setSalvando(false);
     }
-  }, [salvando, itens, notas, registroId, clienteId]);
+  }, [salvando, itens, notas, fotos, registroId, clienteId]);
 
   return (
     <div className="bg-[#14233c] border border-[#1c2e4a] rounded-lg p-6">
@@ -187,61 +284,100 @@ export function VisitaTecnicaTab({ clienteId }: VisitaTecnicaTabProps) {
         </p>
       )}
 
+      <input
+        ref={inputFotoRef}
+        type="file"
+        accept="image/*,.pdf"
+        aria-label="Arquivo da foto da visita"
+        className="hidden"
+        onChange={aoEscolherArquivo}
+      />
+
       <ul className="mt-5 space-y-3">
         {ITENS_VISITA.map((item) => (
           <li
             key={item.id}
-            className="flex items-center gap-3 bg-[#0f1d32] border border-[#1c2e4a] rounded-md px-3 py-2.5"
+            className="bg-[#0f1d32] border border-[#1c2e4a] rounded-md px-3 py-2.5 space-y-2"
           >
-            <input
-              id={`vt-${item.id}`}
-              type="checkbox"
-              checked={Boolean(itens[item.id])}
-              onChange={(e) =>
-                setItens((atual) => ({ ...atual, [item.id]: e.target.checked }))
-              }
-              className="h-4 w-4 shrink-0 accent-[#3B64CF] cursor-pointer"
-            />
-            <label
-              htmlFor={`vt-${item.id}`}
-              className={`flex-1 text-sm cursor-pointer ${
-                itens[item.id] ? "text-white" : "text-slate-300"
-              }`}
-            >
-              {item.label}
-            </label>
-            <Input
-              type="text"
-              value={notas[item.id] ?? ""}
-              onChange={(e) =>
-                setNotas((atual) => ({ ...atual, [item.id]: e.target.value }))
-              }
-              aria-label={`${item.label} — nota`}
-              placeholder="nota opcional…"
-              className="h-8 w-40 text-xs bg-[#14233c] border-[#1c2e4a] text-white placeholder:text-slate-500"
-            />
+            <div className="flex items-center gap-3">
+              <input
+                id={`vt-${item.id}`}
+                type="checkbox"
+                checked={Boolean(itens[item.id])}
+                onChange={(e) =>
+                  setItens((atual) => ({ ...atual, [item.id]: e.target.checked }))
+                }
+                className="h-4 w-4 shrink-0 accent-[#3B64CF] cursor-pointer"
+              />
+              <label
+                htmlFor={`vt-${item.id}`}
+                className={`flex-1 text-sm cursor-pointer ${
+                  itens[item.id] ? "text-white" : "text-slate-300"
+                }`}
+              >
+                {item.label}
+              </label>
+              <Input
+                type="text"
+                value={notas[item.id] ?? ""}
+                onChange={(e) =>
+                  setNotas((atual) => ({ ...atual, [item.id]: e.target.value }))
+                }
+                aria-label={`${item.label} — nota`}
+                placeholder="nota opcional…"
+                className="h-8 w-40 text-xs bg-[#14233c] border-[#1c2e4a] text-white placeholder:text-slate-500"
+              />
+            </div>
+
+            {itemAceitaFoto(item.id) && (
+              <div className="flex items-center gap-2 flex-wrap pl-7">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={enviandoItem === item.id}
+                  onClick={() => escolherFoto(item.id)}
+                  aria-label={`Adicionar foto (${item.label})`}
+                  className="h-7 text-xs border-[#1c2e4a] text-slate-300 hover:text-white hover:bg-white/5 gap-1.5"
+                >
+                  {enviandoItem === item.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ImagePlus className="h-3.5 w-3.5" />
+                  )}
+                  {enviandoItem === item.id ? "Enviando…" : "Adicionar foto"}
+                </Button>
+                {(fotos[item.id] ?? []).map((foto) => (
+                  <span
+                    key={foto.caminho}
+                    className="flex items-center gap-1 rounded-full border border-[#1c2e4a] bg-[#14233c] pl-2.5 pr-1 py-0.5 text-xs text-slate-300"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => verFoto(foto)}
+                      aria-label={`Ver foto ${foto.nome}`}
+                      className="flex items-center gap-1 hover:text-white"
+                    >
+                      <Eye className="h-3 w-3" />
+                      {foto.nome}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFotos((atual) => removerFoto(atual, item.id, foto.caminho))
+                      }
+                      aria-label={`Remover foto ${foto.nome}`}
+                      className="text-slate-500 hover:text-red-400 p-0.5"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </li>
         ))}
       </ul>
-
-      {/* UPLOAD TODO — bucket da análise de conta é privado (service role);
-          sem rota nova não dá pra subir foto daqui. */}
-      <div className="mt-5 flex items-center gap-3 flex-wrap">
-        <Button
-          type="button"
-          size="sm"
-          disabled
-          title="upload em construção"
-          className="bg-transparent border border-dashed border-[#1c2e4a] text-slate-400 hover:bg-transparent cursor-not-allowed"
-        >
-          <ImagePlus className="h-4 w-4" />
-          Adicionar foto
-        </Button>
-        <p className="text-xs text-amber-400/90">
-          Upload em construção: o envio de fotos será liberado em breve — por
-          enquanto anote o essencial na nota do item.
-        </p>
-      </div>
 
       <div className="mt-5 flex items-center gap-3 flex-wrap">
         <Button

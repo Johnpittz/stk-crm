@@ -1,6 +1,12 @@
 "use client";
 /**
  * 25/11/2026 — Fase1: aba "Estudo Usina" da pasta do cliente.
+ * 11/12/2026 — USINA MÍNIMO ACEITÁVEL:
+ *   bloco 1: preço sugerido pela tabela (lib/usina/precos) quando o
+ *     vendedor não digita o valor + campo de extras somado ao total;
+ *   bloco 2: simulação de financiamento genérico (lib/usina/financiamento)
+ *     com taxa/prazo/carência digitados;
+ *   bloco 3: PDF ganha financiado e vendedor (props opcionais da página).
  *
  * Ideia da demo Reonic: o vendedor coloca consumo + tarifa, escolhe a meta e
  * o módulo, e o dimensionamento aparece ao vivo (kWp, painéis, economia,
@@ -26,12 +32,14 @@ import {
   CATALOGO_MODULOS,
   escolherInversor,
 } from "@/lib/usina/dimensionamento";
+import { resolverPreco } from "@/lib/usina/precos";
+import { simularFinanciamento } from "@/lib/usina/financiamento";
 import { parseEstudo, gravarEstudo, type EstudoUsina } from "@/lib/usina/estudo";
 import { gerarPropostaPdf } from "@/lib/usina/proposta-pdf";
 
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
-/** número digitado no padrão BR: "1.234,56" →1234.56 (vírgula é decimal). */
+/** número digitado no padrão BR: "1.234,56" → 1234.56 (vírgula é decimal). */
 export function numeroBR(texto: string): number {
   const t = String(texto).trim();
   if (!t) return 0;
@@ -68,6 +76,9 @@ export interface ClienteEstudo {
 interface Props {
   cliente: ClienteEstudo | null;
   clienteId: string;
+  /** vendedor responsável (a página resolve de profiles) — vai pro PDF. */
+  vendedorNome?: string | null;
+  vendedorContato?: string | null;
 }
 
 const fmtN = (v: number, casas = 2) =>
@@ -78,12 +89,16 @@ const fmtBRL = (v: number) =>
 const campo =
   "bg-[#0f1d32] border-[#1c2e4a] text-white placeholder:text-slate-500";
 
-export function EstudoUsinaTab({ cliente, clienteId }: Props) {
+export function EstudoUsinaTab({ cliente, clienteId, vendedorNome, vendedorContato }: Props) {
   const [consumo, setConsumo] = useState("");
   const [tarifa, setTarifa] = useState("");
   const [meta, setMeta] = useState(100);
   const [idxModulo, setIdxModulo] = useState(0);
   const [preco, setPreco] = useState("");
+  const [extras, setExtras] = useState("");
+  const [taxa, setTaxa] = useState("");
+  const [prazo, setPrazo] = useState("60");
+  const [carencia, setCarencia] = useState("0");
   const [msg, setMsg] = useState<{ tipo: "ok" | "erro"; texto: string } | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [enviando, setEnviando] = useState(false);
@@ -100,7 +115,15 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
       setMeta(salvo.metaPct || 100);
       const i = CATALOGO_MODULOS.findIndex((m) => m.modelo === salvo.modulo?.modelo);
       if (i >= 0) setIdxModulo(i);
-      setPreco(salvo.precoKitR ? String(salvo.precoKitR) : "");
+      // preço: estudos novos guardam a BASE separada; estudos antigos, só o total
+      if (salvo.precoBaseR != null) setPreco(String(salvo.precoBaseR));
+      else setPreco(salvo.precoKitR ? String(salvo.precoKitR) : "");
+      setExtras(salvo.extrasR ? String(salvo.extrasR) : "");
+      if (salvo.financiamento) {
+        setTaxa(String(salvo.financiamento.taxaMesPct).replace(".", ","));
+        setPrazo(String(salvo.financiamento.prazoMeses));
+        setCarencia(String(salvo.financiamento.carenciaMeses ?? 0));
+      }
       return;
     }
     const meses = MESES.map((m) => (cliente as any)[`consumo_${m}`]).filter(
@@ -114,17 +137,52 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
 
   const modulo = CATALOGO_MODULOS[idxModulo] ?? CATALOGO_MODULOS[0];
 
-  const r = useMemo(
+  const rBase = useMemo(
     () =>
       dimensionar({
         consumoMensalKwh: numeroBR(consumo),
         tarifaRpkwh: numeroBR(tarifa),
         metaPct: meta,
         moduloWp: modulo.wp,
-        precoKitR: preco ? numeroBR(preco) : undefined,
       }),
-    [consumo, tarifa, meta, modulo, preco]
+    [consumo, tarifa, meta, modulo]
   );
+
+  // Bloco 1 — preço resolvido: manual (se digitado) ou sugerido da tabela,
+  // mais os extras. O total alimenta payback, PDF e funil.
+  const precoResolvido = useMemo(
+    () =>
+      resolverPreco({
+        kwpInstalado: rBase.kwpInstalado,
+        precoManualR: preco ? numeroBR(preco) : null,
+        extrasR: extras ? numeroBR(extras) : 0,
+      }),
+    [rBase, preco, extras]
+  );
+
+  const r = useMemo(
+    () => ({
+      ...rBase,
+      paybackAnos:
+        precoResolvido.totalR > 0 && rBase.economiaAnualR > 0
+          ? precoResolvido.totalR / rBase.economiaAnualR
+          : null,
+    }),
+    [rBase, precoResolvido]
+  );
+
+  // Bloco 2 — financiamento genérico: simula sobre o preço total quando o
+  // vendedor preencheu taxa e prazo.
+  const fin = useMemo(() => {
+    if (!taxa || !prazo || !(precoResolvido.totalR > 0)) return null;
+    return simularFinanciamento({
+      valorR: precoResolvido.totalR,
+      taxaMesPct: numeroBR(taxa),
+      prazoMeses: Math.round(numeroBR(prazo)),
+      carenciaMeses: carencia ? Math.round(numeroBR(carencia)) : 0,
+    });
+  }, [taxa, prazo, carencia, precoResolvido]);
+  const finOk = fin != null && fin.erros.length === 0 && fin.parcelaR > 0;
 
   const inversor = r.erros.length === 0 ? escolherInversor(r.kwpInstalado) : null;
   const pronto = r.erros.length === 0;
@@ -136,7 +194,22 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
     metaPct: meta,
     modulo: { marca: modulo.marca, modelo: modulo.modelo, wp: modulo.wp },
     inversor: inversor ? { marca: inversor.marca, modelo: inversor.modelo, kw: inversor.kw } : null,
-    precoKitR: preco ? numeroBR(preco) : null,
+    precoKitR: precoResolvido.totalR > 0 ? precoResolvido.totalR : null,
+    precoBaseR: precoResolvido.baseR > 0 ? precoResolvido.baseR : null,
+    precoSugeridoR: precoResolvido.sugeridoR > 0 ? precoResolvido.sugeridoR : null,
+    precoOrigem: precoResolvido.origem,
+    extrasR: precoResolvido.extrasR > 0 ? precoResolvido.extrasR : null,
+    financiamento: finOk
+      ? {
+          valorFinanciadoR: precoResolvido.totalR,
+          taxaMesPct: numeroBR(taxa),
+          prazoMeses: Math.round(numeroBR(prazo)),
+          carenciaMeses: carencia ? Math.round(numeroBR(carencia)) : 0,
+          parcelaR: fin!.parcelaR,
+        }
+      : null,
+    vendedorNome: vendedorNome ?? null,
+    vendedorContato: vendedorContato ?? null,
     resultado: {
       kwpNecessario: r.kwpNecessario,
       kwpInstalado: r.kwpInstalado,
@@ -209,9 +282,13 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
             descricao: `${fmtN(r.kwpInstalado)} kWp, ${r.numPaineis} painéis, cobre ${fmtN(
               r.cobrePct,
               1
-            )}% do consumo — economia de ${fmtBRL(r.economiaMensalR)}/mês.`,
+            )}% do consumo — economia de ${fmtBRL(r.economiaMensalR)}/mês.${
+              finOk
+                ? ` Financiado (simulação): ${Math.round(numeroBR(prazo))}× de ${fmtBRL(fin!.parcelaR)}.`
+                : ""
+            }`,
             consumo_kwh: Math.round(numeroBR(consumo)),
-            valor_proposta: preco ? numeroBR(preco) : null,
+            valor_proposta: precoResolvido.totalR > 0 ? precoResolvido.totalR : null,
           }),
         });
         if (!res.ok) throw new Error("funil");
@@ -320,7 +397,7 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="estudo-preco" className="text-sm text-slate-300">
-                Valor do pacote (R$) — opcional
+                Valor do pacote (R$) — vazio usa a tabela
               </Label>
               <Input
                 id="estudo-preco"
@@ -331,6 +408,109 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
                 className={campo}
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="estudo-extras" className="text-sm text-slate-300">
+                Extras (R$) — instalação/estrutura/homologação
+              </Label>
+              <Input
+                id="estudo-extras"
+                inputMode="decimal"
+                value={extras}
+                onChange={(e) => setExtras(e.target.value)}
+                placeholder="Ex: 2000"
+                className={campo}
+              />
+            </div>
+            <div className="space-y-1.5 text-xs text-slate-400 self-end pb-1">
+              {pronto && precoResolvido.sugeridoR > 0 && (
+                <p>
+                  Sugerido pela tabela:{" "}
+                  <span className="text-slate-200 font-semibold">
+                    {fmtBRL(precoResolvido.sugeridoR)}
+                  </span>{" "}
+                  para {fmtN(r.kwpInstalado)} kWp
+                  {precoResolvido.origem === "manual" ? " (o valor digitado prevalece)" : ""}
+                </p>
+              )}
+              {pronto && precoResolvido.totalR > 0 && (
+                <p>
+                  Preço da proposta:{" "}
+                  <span className="text-green-400 font-semibold">
+                    {fmtBRL(precoResolvido.totalR)}
+                  </span>
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Bloco 2 — financiamento genérico (simulação) */}
+          <div className="rounded-lg border border-[#1c2e4a] bg-[#0f1d32] p-3 space-y-3">
+            <p className="text-sm text-slate-300 font-medium">
+              Financiamento (simulação) — opcional
+            </p>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="estudo-taxa" className="text-xs text-slate-400">
+                  Taxa de juros (%/mês)
+                </Label>
+                <Input
+                  id="estudo-taxa"
+                  inputMode="decimal"
+                  value={taxa}
+                  onChange={(e) => setTaxa(e.target.value)}
+                  placeholder="Ex: 1,49"
+                  className={campo}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="estudo-prazo" className="text-xs text-slate-400">
+                  Prazo (meses)
+                </Label>
+                <Input
+                  id="estudo-prazo"
+                  inputMode="numeric"
+                  value={prazo}
+                  onChange={(e) => setPrazo(e.target.value)}
+                  placeholder="Ex: 60"
+                  className={campo}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="estudo-carencia" className="text-xs text-slate-400">
+                  Carência (meses)
+                </Label>
+                <Input
+                  id="estudo-carencia"
+                  inputMode="numeric"
+                  value={carencia}
+                  onChange={(e) => setCarencia(e.target.value)}
+                  placeholder="Ex: 0"
+                  className={campo}
+                />
+              </div>
+            </div>
+            {finOk ? (
+              <p className="text-sm text-slate-300">
+                Financiado:{" "}
+                <span className="text-white font-semibold">
+                  {Math.round(numeroBR(prazo))}× de {fmtBRL(fin!.parcelaR)}
+                </span>{" "}
+                sobre {fmtBRL(precoResolvido.totalR)}
+                {numeroBR(carencia) > 0
+                  ? `, com ${Math.round(numeroBR(carencia))} ${numeroBR(carencia) === 1 ? "mês" : "meses"} de carência`
+                  : ""}
+                .
+              </p>
+            ) : fin ? (
+              <p className="text-xs text-amber-300">{fin.erros[0]}</p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Preencha a taxa para ver a parcela — a simulação entra na proposta em PDF.
+              </p>
+            )}
           </div>
 
           {r.erros.length > 0 && (
@@ -434,11 +614,13 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
                   <p className="text-xl font-bold text-white">
                     {r.paybackAnos != null ? `${fmtN(r.paybackAnos, 1)} anos` : "—"}
                   </p>
-                  {r.paybackAnos == null && (
-                    <p className="text-[11px] text-slate-500">
-                      informe o valor do pacote
-                    </p>
-                  )}
+                  <p className="text-[11px] text-slate-500">
+                    {precoResolvido.origem === "sugerido"
+                      ? "pelo preço sugerido da tabela"
+                      : precoResolvido.origem === "manual"
+                        ? "pelo valor do pacote informado"
+                        : "sem preço calculado"}
+                  </p>
                 </Card>
               </div>
 
@@ -452,13 +634,27 @@ export function EstudoUsinaTab({ cliente, clienteId }: Props) {
                   </span>
                 </p>
                 <p>
+                  Investimento:{" "}
+                  <span className="text-slate-200">
+                    {precoResolvido.totalR > 0 ? fmtBRL(precoResolvido.totalR) : "—"}
+                  </span>
+                  {finOk && (
+                    <>
+                      {" "}· financiado:{" "}
+                      <span className="text-slate-200">
+                        {Math.round(numeroBR(prazo))}× de {fmtBRL(fin!.parcelaR)}
+                      </span>
+                    </>
+                  )}
+                </p>
+                <p>
                   Área estimada no telhado:{" "}
                   <span className="text-slate-200">{fmtN(r.areaM2, 1)} m²</span> · CO₂
                   evitado:{" "}
                   <span className="text-slate-200">{fmtN(r.co2EvitadoTons, 1)} t/ano</span>
                 </p>
                 <p>
-                  Base de cálculo:1.500 kWh por kWp ao ano — o número final é confirmado
+                  Base de cálculo: 1.500 kWh por kWp ao ano — o número final é confirmado
                   na visita técnica.
                 </p>
               </div>
