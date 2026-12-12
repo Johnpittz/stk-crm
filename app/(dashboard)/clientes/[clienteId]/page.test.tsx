@@ -134,12 +134,12 @@ describe("/clientes/[clienteId] — carga da ficha", () => {
 });
 
 describe("/clientes/[clienteId] — abas", () => {
-  it("renderiza as 13 abas da pasta", async () => {
+  it("renderiza as 12 abas da pasta (Usina Própria oculta em 12/12/2026)", async () => {
     render(<ClienteDetalhePage />);
     await aguardarFicha();
     for (const rotulo of [
       "Dados", "GD", "RECIEE", "Eletroposto", "Sigma Solar", "BESS",
-      "Gestão de Fatura", "Mercado Livre", "Usina Própria", "Estudo Usina",
+      "Gestão de Fatura", "Mercado Livre", "Projeto Usina",
       "Visita Técnica", "Atendimentos", "Ações em Aberto",
     ]) {
       expect(screen.getByRole("button", { name: new RegExp(rotulo, "i") })).toBeTruthy();
@@ -152,6 +152,15 @@ describe("/clientes/[clienteId] — abas", () => {
     await aguardarFicha();
     await waitFor(() => expect(screen.getByText(/Adicionar fatura/i)).toBeTruthy());
     expect(estado.consultas).toContain("cliente_pasta_linhas");
+  });
+
+  it("aba Usina Própria oculta: botão some e ?aba=usina cai na aba Dados", async () => {
+    window.history.replaceState({}, "", "/clientes/c1?aba=usina");
+    render(<ClienteDetalhePage />);
+    await aguardarFicha();
+    expect(screen.queryByRole("button", { name: /Usina Própria/i })).toBeNull();
+    // Sem a entrada em TABS, o deep link não é honrado: abre em Dados.
+    expect(screen.getByText(/Dados Cadastrais/i)).toBeTruthy();
   });
 
   it("aba Atendimentos consulta a tabela e mostra o estado vazio", async () => {

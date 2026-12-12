@@ -8,7 +8,8 @@
  * com prefixo (mágica 75ab5a8a, ≠ JPEG) vs 432533 limpo (ffd8ffe0).
  *
  * Regras daqui:
- * 1. imagem do fluxo SOBE pro Storage e o passo vira {type:'image', url, mimetype};
+ * 1. mídia do fluxo (imagem/áudio/vídeo) SOBE pro Storage e o passo vira
+ *    {type, url, mimetype} (áudio/vídeo levam também o filename);
  * 2. qualquer base64 que sair daqui já sai SEM prefixo (defesa dupla: o robô
  *    também limpa em `limpar_base64`);
  * 3. a lista `numbers` só pode ter TELEFONES — a instância no topo ('STK-3')
@@ -16,7 +17,7 @@
  */
 
 export interface PassoFluxo {
-  type: 'text' | 'image'
+  type: 'text' | 'image' | 'audio' | 'video'
   content?: string
   base64?: string
   mimetype?: string
@@ -24,11 +25,25 @@ export interface PassoFluxo {
   filename?: string
 }
 
-/** Sobe uma imagem limpa pro Storage e devolve a URL pública (ou null). */
-export type UploadImagem = (
+/** Sobe uma mídia limpa pro Storage e devolve a URL pública (ou null). */
+export type UploadMidia = (
   base64: string,
   mimetype: string,
 ) => Promise<string | null>
+
+/** Nome histórico do tipo de upload (era só imagem) — mantido pros chamadores. */
+export type UploadImagem = UploadMidia
+
+/** Tipos de passo que são ARQUIVO (sobem pro Storage): imagem, áudio e vídeo. */
+export const TIPOS_PASSO_MIDIA: ReadonlyArray<PassoFluxo['type']> = [
+  'image',
+  'audio',
+  'video',
+]
+
+export function ehPassoMidia(tipo: PassoFluxo['type']): boolean {
+  return TIPOS_PASSO_MIDIA.includes(tipo)
+}
 
 /** Remove o prefixo data:...;base64, do FileReader. */
 export function limparBase64(valor: string): string {
@@ -95,18 +110,21 @@ export function montarNumbers(
 /**
  * Prepara os passos do fluxo para persistência/envio:
  * - texto → intacto;
- * - imagem COM url → intacta (não faz upload de novo);
- * - imagem em base64 → upload pro Storage; se o upload falhar, mantém o passo
+ * - mídia (imagem/áudio/vídeo) COM url → intacta (não faz upload de novo);
+ * - mídia em base64 → upload pro Storage; se o upload falhar, mantém o passo
  *   com o base64 **limpo** (o robô limpa de novo antes de enviar).
+ * Áudio/vídeo viram {type, url, mimetype, filename} (o nome do arquivo
+ * acompanha: é ele que o WhatsApp mostra e o robô usa no envio); a imagem
+ * mantém o formato histórico {type:'image', url, mimetype}.
  * A ordem dos passos é sempre preservada.
  */
 export async function prepararPassosDoFluxo(
   steps: PassoFluxo[],
-  upload: UploadImagem,
+  upload: UploadMidia,
 ): Promise<PassoFluxo[]> {
   const out: PassoFluxo[] = []
   for (const step of steps ?? []) {
-    if (step.type !== 'image') {
+    if (!ehPassoMidia(step.type)) {
       out.push(step)
       continue
     }
@@ -129,11 +147,17 @@ export async function prepararPassosDoFluxo(
     } catch {
       url = null
     }
-    out.push(
-      url
-        ? { type: 'image', url, mimetype }
-        : { ...step, base64, mimetype },
-    )
+    if (!url) {
+      out.push({ ...step, base64, mimetype })
+      continue
+    }
+    if (step.type === 'image') {
+      out.push({ type: 'image', url, mimetype })
+    } else {
+      const pronto: PassoFluxo = { type: step.type, url, mimetype }
+      if (step.filename) pronto.filename = step.filename
+      out.push(pronto)
+    }
   }
   return out
 }

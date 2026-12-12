@@ -78,6 +78,7 @@ export function extensaoArquivo(mime: string, fileName?: string): string {
   if (m) {
     if (m.includes("ogg") || m.includes("opus")) return "ogg";
     if (m.includes("mp3") || m.includes("mpeg")) return "mp3";
+    if (m.includes("m4a")) return "m4a";
     if (m.includes("mp4")) return "mp4";
     if (m.includes("webm")) return "webm";
     if (m.includes("jpeg") || m.includes("jpg")) return "jpg";

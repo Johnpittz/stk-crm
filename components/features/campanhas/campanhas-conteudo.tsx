@@ -12,7 +12,7 @@ import { mapearNumerosInstancias, numeroDeOrigem } from '@/lib/marketing/origem-
 import { contatosParaMassa, mesclarContatos } from '@/lib/leads/selecionar-leads';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save, CalendarClock, Pencil, Clock } from 'lucide-react';
+import { Plus, Megaphone, Trash2, ChevronDown, ChevronUp, Send, Loader2, Upload, FileSpreadsheet, X, Image, Square, FileText, RefreshCw, RotateCcw, ArrowLeft, Save, CalendarClock, Pencil, Clock, Mic, Video } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 // Bug 03/10: imagem do fluxo sobe pro Storage e a lista só recebe telefones
@@ -41,6 +41,11 @@ interface Disparo {
   status: string;
   sent: number;
   failed: number;
+  /** MICRO-POLIMENTO (10/12) — falhas que o reenvio aceitaria (ver
+      `contarFalhasReenviaveis`): calculado no `loadCampanhas` a partir
+      de `disparo_logs`. Ausente = ainda não calculado (disparo antigo
+      ou logs indisponíveis) e o botão usa a regra antiga. */
+  falhas_reenviaveis?: number;
   /** FASE 4 (09/12) — contadores de ack (migration 110): entregues = ack >= server, lidos = ack >= read */
   entregues?: number;
   lidos?: number;
@@ -81,18 +86,90 @@ interface ContatoPlanilha {
 }
 
 /**
+ * Falha definitiva de existência — MESMA regra da rota de reenvio
+ * (`app/api/bulk/campaigns/reenviar/route.ts`, 09/12): o worker grava
+ * step_type='check' quando o número não existe no WhatsApp, e o detail
+ * começando com "Sem WhatsApp" marca a mesma falha mesmo se o
+ * step_type variar. Manter as duas em sincronia.
+ */
+export function ehFalhaDefinitivaLog(r: {
+  step_type?: string;
+  detail?: string;
+}): boolean {
+  if (r?.step_type === "check") return true;
+  const detail = String(r?.detail || "").trim().toLowerCase();
+  return detail.startsWith("sem whatsapp");
+}
+
+const digitosTelefone = (v?: string) => (v || "").replace(/\D/g, "");
+
+/**
+ * MICRO-POLIMENTO (10/12) — quantas falhas de um disparo o reenvio
+ * aceitaria, a partir das linhas de `disparo_logs` dele (status 'err'
+ * e 'ok'). Espelha a rota de reenvio: um telefone conta uma única vez;
+ * quem também tem um 'ok' (recebeu) não conta; quem tem QUALQUER falha
+ * definitiva ("sem WhatsApp") não conta — reenviar repetiria 100% de
+ * falha. Só as transitórias (sessão caiu, rede...) voltam.
+ */
+export function contarFalhasReenviaveis(
+  logs: Array<{
+    contact_phone?: string;
+    step_type?: string;
+    detail?: string;
+    status?: string;
+  }>,
+): number {
+  const lista = logs || [];
+  const recebeu = new Set(
+    lista
+      .filter((r) => r?.status === "ok")
+      .map((r) => digitosTelefone(r.contact_phone))
+      .filter(Boolean),
+  );
+  const semWhatsapp = new Set(
+    lista
+      .filter((r) => r?.status === "err" && ehFalhaDefinitivaLog(r))
+      .map((r) => digitosTelefone(r.contact_phone))
+      .filter(Boolean),
+  );
+  const vistos = new Set<string>();
+  let reenviaveis = 0;
+  for (const r of lista) {
+    if (r?.status !== "err") continue;
+    const d = digitosTelefone(r.contact_phone);
+    if (!d || recebeu.has(d) || vistos.has(d)) continue;
+    vistos.add(d);
+    if (!semWhatsapp.has(d)) reenviaveis++;
+  }
+  return reenviaveis;
+}
+
+/**
  * O botão 🔄 de reenviar: só quando há quem reenviar e o disparo já
  * parou (nunca durante o envio — daria para duplicar as mensagens).
  *
  * `paused` entrou aqui em 03/12: é o status que o corte automático
  * (`LIMITE_SESSAO`) e a pausa por sessão caída passaram a usar — sem ele
  * o botão sumia exatamente para as campanhas que mais precisam dele.
+ *
+ * MICRO-POLIMENTO (10/12): quando `falhas_reenviaveis` foi calculado
+ * (loadCampanhas, via disparo_logs), o botão some se todas as falhas
+ * são "sem WhatsApp" — clicar só devolveria o aviso 409 da rota.
+ * Sem a contagem, mantém a regra antiga (`failed > 0`).
  */
-export function podeReenviar(disparo: { status?: string; failed?: number }): boolean {
+export function podeReenviar(disparo: {
+  status?: string;
+  failed?: number;
+  falhas_reenviaveis?: number;
+}): boolean {
   const parado = ["completed", "failed", "cancelled", "paused"].includes(
     disparo.status || ""
   );
-  return parado && (disparo.failed || 0) > 0;
+  if (!parado || (disparo.failed || 0) <= 0) return false;
+  if (typeof disparo.falhas_reenviaveis === "number") {
+    return disparo.falhas_reenviaveis > 0;
+  }
+  return true;
 }
 
 /**
@@ -211,7 +288,7 @@ export function campanhasParaRemarketing(campanhas: Campanha[]): Campanha[] {
 }
 
 export interface PassoResumoRevisao {
-  tipo: 'texto' | 'imagem';
+  tipo: 'texto' | 'imagem' | 'audio' | 'video';
   resumo: string;
 }
 
@@ -362,7 +439,7 @@ export function montarResumoRevisao(dados: {
     limitado?: boolean;
     limite?: number;
   } | null;
-  fluxoSteps: Array<{ type: 'text' | 'image'; content?: string; name?: string }>;
+  fluxoSteps: Array<{ type: 'text' | 'image' | 'audio' | 'video'; content?: string; name?: string }>;
   mensagem: string;
   disparoImage: { name?: string } | null;
   intervalo: number;
@@ -386,17 +463,22 @@ export function montarResumoRevisao(dados: {
     : origemNumero && origemNumero !== dados.instanceName.trim()
       ? `${dados.instanceName.trim()} · ${origemNumero}`
       : dados.instanceName.trim();
-  const passos: PassoResumoRevisao[] = (dados.fluxoSteps || []).map((step) =>
-    step.type === 'text'
-      ? {
-          tipo: 'texto' as const,
-          resumo: (() => {
-            const texto = (step.content || '').trim();
-            return texto.length > 80 ? `${texto.slice(0, 80)}…` : texto;
-          })(),
-        }
-      : { tipo: 'imagem' as const, resumo: step.name || 'Imagem' },
-  );
+  const passos: PassoResumoRevisao[] = (dados.fluxoSteps || []).map((step) => {
+    if (step.type === 'text') {
+      const texto = (step.content || '').trim();
+      return {
+        tipo: 'texto' as const,
+        resumo: texto.length > 80 ? `${texto.slice(0, 80)}…` : texto,
+      };
+    }
+    if (step.type === 'audio') {
+      return { tipo: 'audio' as const, resumo: step.name || 'Áudio' };
+    }
+    if (step.type === 'video') {
+      return { tipo: 'video' as const, resumo: step.name || 'Vídeo' };
+    }
+    return { tipo: 'imagem' as const, resumo: step.name || 'Imagem' };
+  });
   const temFluxo = passos.length > 0;
   // FASE 3 — remarketing: a revisão mostra de onde vem o público, não só
   // quantos são (mesma regra que o formulário já explica: 24h, nós por
@@ -471,7 +553,7 @@ export interface FormularioRetomado {
   };
   fluxoSteps: Array<{
     id: string;
-    type: 'text' | 'image';
+    type: 'text' | 'image' | 'audio' | 'video';
     content?: string;
     base64?: string;
     preview?: string;
@@ -560,6 +642,33 @@ export function mapearRascunhoParaFormulario(rascunho: any): FormularioRetomado 
             preview: `data:${step.mimetype || 'image/jpeg'};base64,${base64Limpo}`,
             mimetype: step.mimetype || '',
             name: step.filename || step.name || 'Imagem',
+          };
+        }
+        return null;
+      }
+      if (step.type === 'audio' || step.type === 'video') {
+        // 12/12 — áudio/vídeo do rascunho: com url, a prévia é a própria
+        // url (o player toca do Storage); com base64, vira data URL.
+        const rotulo = step.type === 'audio' ? 'Áudio' : 'Vídeo';
+        if (step.url) {
+          return {
+            id: `retomado-${idx}`,
+            type: step.type as 'audio' | 'video',
+            url: step.url,
+            preview: step.url,
+            mimetype: step.mimetype || '',
+            name: step.filename || step.name || nomeArquivoDeUrl(step.url),
+          };
+        }
+        if (step.base64) {
+          const base64Limpo = limparBase64(step.base64);
+          return {
+            id: `retomado-${idx}`,
+            type: step.type as 'audio' | 'video',
+            base64: base64Limpo,
+            preview: `data:${step.mimetype || (step.type === 'audio' ? 'audio/mpeg' : 'video/mp4')};base64,${base64Limpo}`,
+            mimetype: step.mimetype || '',
+            name: step.filename || step.name || rotulo,
           };
         }
         return null;
@@ -769,7 +878,14 @@ export function CampanhasConteudo({
   const [buscaLeads, setBuscaLeads] = useState('');
   const [carregandoLeads, setCarregandoLeads] = useState(false);
   const [fileName, setFileName] = useState('');
-  const supabase = createClient();
+  // MICRO-POLIMENTO (10/12) — o cliente Supabase era criado a cada
+  // render (`createClient()` devolve um cliente novo): `loadCampanhas`
+  // e `loadPromocoes` mudavam de identidade a cada render e os
+  // useEffect que dependem deles disparavam `loadCampanhas()` sem parar
+  // (loop de refetch). Memoizado, o cliente é um só por montagem e o
+  // carregamento inicial roda uma vez; o auto-refresh de 5s continua
+  // só enquanto houver disparo rodando.
+  const supabase = useMemo(() => createClient(), []);
   const [logsDisparoId, setLogsDisparoId] = useState<string | null>(null);
   const [disparoLogs, setDisparoLogs] = useState<any[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
@@ -817,10 +933,10 @@ export function CampanhasConteudo({
     promocao_id: '', telefone_avulso: '',
   });
   
-  // Fluxo de mensagens: array de passos { type: 'text'|'image', content?: string, base64?: string, preview?: string, mimetype?: string, url?: string }
+  // Fluxo de mensagens: array de passos { type: 'text'|'image'|'audio'|'video', content?: string, base64?: string, preview?: string, mimetype?: string, url?: string }
   const [fluxoSteps, setFluxoSteps] = useState<Array<{
     id: string;
-    type: 'text' | 'image';
+    type: 'text' | 'image' | 'audio' | 'video';
     content?: string;
     base64?: string;
     preview?: string;
@@ -897,8 +1013,40 @@ export function CampanhasConteudo({
     reader.readAsDataURL(file);
   };
 
+  // Handler para seleção de ÁUDIO/VÍDEO no fluxo (12/12): arquivo JÁ
+  // GRAVADO anexado uma vez (igual à imagem). Teto de 16 MB — acima
+  // disso o WhatsApp degrada/recusa; a rota /api/upload-media impõe o
+  // mesmo teto no servidor.
+  const handleFluxoMidiaSelect = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    stepId: string,
+    tipo: 'audio' | 'video',
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith(tipo === 'audio' ? 'audio/' : 'video/')) {
+      toast.error(
+        tipo === 'audio'
+          ? 'Selecione um arquivo de áudio (MP3, OGG, M4A)'
+          : 'Selecione um arquivo de vídeo (MP4, MOV)',
+      );
+      return;
+    }
+    if (file.size > 16 * 1024 * 1024) {
+      toast.error('Arquivo muito grande. Máximo: 16MB');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setFluxoSteps(prev => prev.map(s =>
+        s.id === stepId ? { ...s, base64: reader.result as string, preview: reader.result as string, mimetype: file.type, name: file.name } : s
+      ));
+    };
+    reader.readAsDataURL(file);
+  };
+
   // Adicionar passo ao fluxo
-  const adicionarPasso = (tipo: 'text' | 'image') => {
+  const adicionarPasso = (tipo: 'text' | 'image' | 'audio' | 'video') => {
     const newStep = {
       id: Date.now().toString(),
       type: tipo,
@@ -985,7 +1133,40 @@ export function CampanhasConteudo({
         .order('created_at', { ascending: false });
       // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
       // organizarCampanhas): ela é técnica, não campanha de negócio.
-      setCampanhas(organizarCampanhas(campanhasComDisparos, avulsos || []));
+      const organizadas = organizarCampanhas(campanhasComDisparos, avulsos || []);
+      // MICRO-POLIMENTO (10/12) — esconder o Reenviar quando 100% das
+      // falhas são "sem WhatsApp": uma única consulta aos logs dos
+      // disparos parados com falhas, com a mesma regra da rota de
+      // reenvio (ver `contarFalhasReenviaveis`). Se a consulta falhar,
+      // o campo fica ausente e o botão mantém a regra antiga — a lista
+      // de campanhas nunca depende disso.
+      try {
+        const candidatos = organizadas.flatMap((c: any) => c.disparos || [])
+          .filter((d: any) =>
+            ["completed", "failed", "cancelled", "paused"].includes(d.status || "") &&
+            (d.failed || 0) > 0
+          );
+        if (candidatos.length > 0) {
+          const { data: logs } = await supabase
+            .from('disparo_logs')
+            .select('campaign_id, contact_phone, step_type, detail, status')
+            .in('campaign_id', candidatos.map((d: any) => d.id));
+          if (logs) {
+            const porDisparo = new Map<string, any[]>();
+            for (const r of logs as any[]) {
+              const lista = porDisparo.get(r.campaign_id) || [];
+              lista.push(r);
+              porDisparo.set(r.campaign_id, lista);
+            }
+            for (const d of candidatos) {
+              d.falhas_reenviaveis = contarFalhasReenviaveis(porDisparo.get(d.id) || []);
+            }
+          }
+        }
+      } catch (e) {
+        console.error('Erro ao calcular falhas reenviáveis:', e);
+      }
+      setCampanhas(organizadas);
     } catch (error) {
       console.error('Erro ao carregar campanhas:', error);
       toast.error("Não foi possível carregar as campanhas.");
@@ -1330,6 +1511,14 @@ export function CampanhasConteudo({
           toast.error("Todos os passos de imagem devem ter uma imagem selecionada");
           return false;
         }
+        if (step.type === 'audio' && !step.base64 && !step.url) {
+          toast.error("Todos os passos de áudio devem ter um arquivo selecionado");
+          return false;
+        }
+        if (step.type === 'video' && !step.base64 && !step.url) {
+          toast.error("Todos os passos de vídeo devem ter um arquivo selecionado");
+          return false;
+        }
       }
     }
 
@@ -1385,11 +1574,23 @@ export function CampanhasConteudo({
       let fluxo_mensagens = null;
       if (temFluxo) {
         fluxo_mensagens = await prepararPassosDoFluxo(
-          fluxoSteps.map(step =>
-            step.type === 'text'
-              ? { type: 'text' as const, content: step.content }
-              : { type: 'image' as const, base64: step.base64, mimetype: step.mimetype, url: step.url },
-          ),
+          fluxoSteps.map(step => {
+            if (step.type === 'text') {
+              return { type: 'text' as const, content: step.content };
+            }
+            if (step.type === 'image') {
+              return { type: 'image' as const, base64: step.base64, mimetype: step.mimetype, url: step.url };
+            }
+            // Áudio/vídeo (12/12): o filename viaja junto — é o nome que
+            // o WhatsApp mostra e o que o robô usa no envio.
+            return {
+              type: step.type as 'audio' | 'video',
+              base64: step.base64,
+              mimetype: step.mimetype,
+              url: step.url,
+              filename: step.name,
+            };
+          }),
           async (base64, mimetype) => {
             try {
               const res = await fetch('/api/upload-media', {
@@ -2048,7 +2249,7 @@ export function CampanhasConteudo({
                         <ul className="mt-1 space-y-1">
                           {resumo.passos.map((passo, idx) => (
                             <li key={idx} className="text-gray-400 text-sm">
-                              {passo.tipo === 'texto' ? '📝' : '🖼️'} #{idx + 1} — {passo.resumo || '(vazio)'}
+                              {passo.tipo === 'texto' ? '📝' : passo.tipo === 'audio' ? '🎙️' : passo.tipo === 'video' ? '🎬' : '🖼️'} #{idx + 1} — {passo.resumo || '(vazio)'}
                             </li>
                           ))}
                         </ul>
@@ -2318,7 +2519,7 @@ export function CampanhasConteudo({
                 {/* FLUXO DE MENSAGENS */}
                 <div>
                   <Label className="text-gray-300">Fluxo de Mensagens</Label>
-                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → texto → etc.</p>
+                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → áudio → vídeo → etc.</p>
                   
                   {fluxoSteps.length > 0 ? (
                     <div className="space-y-2">
@@ -2326,8 +2527,8 @@ export function CampanhasConteudo({
                         <div key={step.id} className="bg-gray-700/50 rounded-lg p-3 border border-gray-600">
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
-                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : 'bg-purple-600 text-purple-100'}>
-                                {step.type === 'text' ? '📝 Texto' : '🖼️ Imagem'} #{idx + 1}
+                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : step.type === 'audio' ? 'bg-amber-600 text-amber-100' : step.type === 'video' ? 'bg-rose-600 text-rose-100' : 'bg-purple-600 text-purple-100'}>
+                                {step.type === 'text' ? '📝 Texto' : step.type === 'audio' ? '🎙️ Áudio' : step.type === 'video' ? '🎬 Vídeo' : '🖼️ Imagem'} #{idx + 1}
                               </Badge>
                             </div>
                             <div className="flex items-center gap-1">
@@ -2350,7 +2551,7 @@ export function CampanhasConteudo({
                               placeholder="Digite sua mensagem aqui..."
                               className="bg-gray-700 border-gray-600 text-white min-h-[80px] text-sm"
                             />
-                          ) : (
+                          ) : step.type === 'image' ? (
                             <div>
                               {step.preview ? (
                                 <div className="flex items-center gap-3 p-2 bg-gray-700 rounded-lg border border-gray-500">
@@ -2367,6 +2568,32 @@ export function CampanhasConteudo({
                                   <Image className="h-5 w-5 text-gray-400" />
                                   <span className="text-sm text-gray-400">Selecionar imagem</span>
                                   <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFluxoImageSelect(e, step.id)} />
+                                </label>
+                              )}
+                            </div>
+                          ) : (
+                            <div>
+                              {step.preview ? (
+                                <div className="p-2 bg-gray-700 rounded-lg border border-gray-500">
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-xs text-gray-300 truncate">{step.name}</p>
+                                    </div>
+                                    <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined, url: undefined } : s))} className="text-gray-400 hover:text-red-400">
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                  {step.type === 'audio' ? (
+                                    <audio controls src={step.preview} className="w-full mt-2 h-8" />
+                                  ) : (
+                                    <video controls src={step.preview} className="w-full mt-2 max-h-44 rounded" />
+                                  )}
+                                </div>
+                              ) : (
+                                <label className="flex items-center gap-2 w-full p-3 border border-dashed border-gray-500 rounded-lg cursor-pointer hover:border-emerald-500 transition-colors">
+                                  {step.type === 'audio' ? <Mic className="h-5 w-5 text-gray-400" /> : <Video className="h-5 w-5 text-gray-400" />}
+                                  <span className="text-sm text-gray-400">{step.type === 'audio' ? 'Selecionar áudio — MP3, OGG ou M4A (máx. 16MB)' : 'Selecionar vídeo — MP4 ou MOV (máx. 16MB)'}</span>
+                                  <input type="file" accept={step.type === 'audio' ? '.mp3,.ogg,.m4a' : '.mp4,.mov'} className="hidden" onChange={(e) => handleFluxoMidiaSelect(e, step.id, step.type as 'audio' | 'video')} />
                                 </label>
                               )}
                             </div>
@@ -2387,6 +2614,12 @@ export function CampanhasConteudo({
                     </button>
                     <button onClick={() => adicionarPasso('image')} className="flex items-center gap-1 px-3 py-1.5 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 rounded-lg text-xs transition-colors">
                       <Plus className="h-3 w-3" /> Imagem
+                    </button>
+                    <button onClick={() => adicionarPasso('audio')} className="flex items-center gap-1 px-3 py-1.5 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Áudio
+                    </button>
+                    <button onClick={() => adicionarPasso('video')} className="flex items-center gap-1 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Vídeo
                     </button>
                   </div>
                   
@@ -2511,7 +2744,7 @@ export function CampanhasConteudo({
                 {/* FLUXO DE MENSAGENS - Em Massa */}
                 <div>
                   <Label className="text-gray-300">Fluxo de Mensagens</Label>
-                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → texto → etc.</p>
+                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → áudio → vídeo → etc.</p>
                   
                   {fluxoSteps.length > 0 ? (
                     <div className="space-y-2">
@@ -2519,8 +2752,8 @@ export function CampanhasConteudo({
                         <div key={step.id} className="bg-gray-700/50 rounded-lg p-3 border border-gray-600">
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
-                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : 'bg-purple-600 text-purple-100'}>
-                                {step.type === 'text' ? '📝 Texto' : '🖼️ Imagem'} #{idx + 1}
+                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : step.type === 'audio' ? 'bg-amber-600 text-amber-100' : step.type === 'video' ? 'bg-rose-600 text-rose-100' : 'bg-purple-600 text-purple-100'}>
+                                {step.type === 'text' ? '📝 Texto' : step.type === 'audio' ? '🎙️ Áudio' : step.type === 'video' ? '🎬 Vídeo' : '🖼️ Imagem'} #{idx + 1}
                               </Badge>
                             </div>
                             <div className="flex items-center gap-1">
@@ -2556,7 +2789,7 @@ export function CampanhasConteudo({
                                 </button>
                               </div>
                             </div>
-                          ) : (
+                          ) : step.type === 'image' ? (
                             <div>
                               {step.preview ? (
                                 <div className="flex items-center gap-3 p-2 bg-gray-700 rounded-lg border border-gray-500">
@@ -2573,6 +2806,32 @@ export function CampanhasConteudo({
                                   <Image className="h-5 w-5 text-gray-400" />
                                   <span className="text-sm text-gray-400">Selecionar imagem</span>
                                   <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFluxoImageSelect(e, step.id)} />
+                                </label>
+                              )}
+                            </div>
+                          ) : (
+                            <div>
+                              {step.preview ? (
+                                <div className="p-2 bg-gray-700 rounded-lg border border-gray-500">
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-xs text-gray-300 truncate">{step.name}</p>
+                                    </div>
+                                    <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined, url: undefined } : s))} className="text-gray-400 hover:text-red-400">
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                  {step.type === 'audio' ? (
+                                    <audio controls src={step.preview} className="w-full mt-2 h-8" />
+                                  ) : (
+                                    <video controls src={step.preview} className="w-full mt-2 max-h-44 rounded" />
+                                  )}
+                                </div>
+                              ) : (
+                                <label className="flex items-center gap-2 w-full p-3 border border-dashed border-gray-500 rounded-lg cursor-pointer hover:border-emerald-500 transition-colors">
+                                  {step.type === 'audio' ? <Mic className="h-5 w-5 text-gray-400" /> : <Video className="h-5 w-5 text-gray-400" />}
+                                  <span className="text-sm text-gray-400">{step.type === 'audio' ? 'Selecionar áudio — MP3, OGG ou M4A (máx. 16MB)' : 'Selecionar vídeo — MP4 ou MOV (máx. 16MB)'}</span>
+                                  <input type="file" accept={step.type === 'audio' ? '.mp3,.ogg,.m4a' : '.mp4,.mov'} className="hidden" onChange={(e) => handleFluxoMidiaSelect(e, step.id, step.type as 'audio' | 'video')} />
                                 </label>
                               )}
                             </div>
@@ -2593,6 +2852,12 @@ export function CampanhasConteudo({
                     </button>
                     <button onClick={() => adicionarPasso('image')} className="flex items-center gap-1 px-3 py-1.5 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 rounded-lg text-xs transition-colors">
                       <Plus className="h-3 w-3" /> Imagem
+                    </button>
+                    <button onClick={() => adicionarPasso('audio')} className="flex items-center gap-1 px-3 py-1.5 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Áudio
+                    </button>
+                    <button onClick={() => adicionarPasso('video')} className="flex items-center gap-1 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Vídeo
                     </button>
                   </div>
                   
@@ -2718,7 +2983,7 @@ export function CampanhasConteudo({
                 {/* FLUXO DE MENSAGENS */}
                 <div>
                   <Label className="text-gray-300">Fluxo de Mensagens</Label>
-                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → texto → etc.</p>
+                  <p className="text-gray-500 text-xs mb-2">Monte a sequência: texto → imagem → áudio → vídeo → etc.</p>
                   
                   {fluxoSteps.length > 0 ? (
                     <div className="space-y-2">
@@ -2726,8 +2991,8 @@ export function CampanhasConteudo({
                         <div key={step.id} className="bg-gray-700/50 rounded-lg p-3 border border-gray-600">
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
-                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : 'bg-purple-600 text-purple-100'}>
-                                {step.type === 'text' ? '📝 Texto' : '🖼️ Imagem'} #{idx + 1}
+                              <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100' : step.type === 'audio' ? 'bg-amber-600 text-amber-100' : step.type === 'video' ? 'bg-rose-600 text-rose-100' : 'bg-purple-600 text-purple-100'}>
+                                {step.type === 'text' ? '📝 Texto' : step.type === 'audio' ? '🎙️ Áudio' : step.type === 'video' ? '🎬 Vídeo' : '🖼️ Imagem'} #{idx + 1}
                               </Badge>
                             </div>
                             <div className="flex items-center gap-1">
@@ -2750,7 +3015,7 @@ export function CampanhasConteudo({
                               placeholder="Digite sua mensagem aqui..."
                               className="bg-gray-700 border-gray-600 text-white min-h-[80px] text-sm"
                             />
-                          ) : (
+                          ) : step.type === 'image' ? (
                             <div>
                               {step.preview ? (
                                 <div className="flex items-center gap-3 p-2 bg-gray-700 rounded-lg border border-gray-500">
@@ -2767,6 +3032,32 @@ export function CampanhasConteudo({
                                   <Image className="h-5 w-5 text-gray-400" />
                                   <span className="text-sm text-gray-400">Selecionar imagem</span>
                                   <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFluxoImageSelect(e, step.id)} />
+                                </label>
+                              )}
+                            </div>
+                          ) : (
+                            <div>
+                              {step.preview ? (
+                                <div className="p-2 bg-gray-700 rounded-lg border border-gray-500">
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-xs text-gray-300 truncate">{step.name}</p>
+                                    </div>
+                                    <button onClick={() => setFluxoSteps(prev => prev.map(s => s.id === step.id ? { ...s, base64: undefined, preview: undefined, name: undefined, url: undefined } : s))} className="text-gray-400 hover:text-red-400">
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                  {step.type === 'audio' ? (
+                                    <audio controls src={step.preview} className="w-full mt-2 h-8" />
+                                  ) : (
+                                    <video controls src={step.preview} className="w-full mt-2 max-h-44 rounded" />
+                                  )}
+                                </div>
+                              ) : (
+                                <label className="flex items-center gap-2 w-full p-3 border border-dashed border-gray-500 rounded-lg cursor-pointer hover:border-emerald-500 transition-colors">
+                                  {step.type === 'audio' ? <Mic className="h-5 w-5 text-gray-400" /> : <Video className="h-5 w-5 text-gray-400" />}
+                                  <span className="text-sm text-gray-400">{step.type === 'audio' ? 'Selecionar áudio — MP3, OGG ou M4A (máx. 16MB)' : 'Selecionar vídeo — MP4 ou MOV (máx. 16MB)'}</span>
+                                  <input type="file" accept={step.type === 'audio' ? '.mp3,.ogg,.m4a' : '.mp4,.mov'} className="hidden" onChange={(e) => handleFluxoMidiaSelect(e, step.id, step.type as 'audio' | 'video')} />
                                 </label>
                               )}
                             </div>
@@ -2787,6 +3078,12 @@ export function CampanhasConteudo({
                     </button>
                     <button onClick={() => adicionarPasso('image')} className="flex items-center gap-1 px-3 py-1.5 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 rounded-lg text-xs transition-colors">
                       <Plus className="h-3 w-3" /> Imagem
+                    </button>
+                    <button onClick={() => adicionarPasso('audio')} className="flex items-center gap-1 px-3 py-1.5 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Áudio
+                    </button>
+                    <button onClick={() => adicionarPasso('video')} className="flex items-center gap-1 px-3 py-1.5 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 rounded-lg text-xs transition-colors">
+                      <Plus className="h-3 w-3" /> Vídeo
                     </button>
                   </div>
                   
@@ -3434,13 +3731,13 @@ export function CampanhasConteudo({
                     <div className="space-y-2">
                       {fluxo.map((step: any, idx: number) => (
                         <div key={idx} className="flex items-start gap-2">
-                          <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100 shrink-0' : 'bg-purple-600 text-purple-100 shrink-0'}>
-                            {step.type === 'text' ? '📝' : '🖼️'} #{idx + 1}
+                          <Badge className={step.type === 'text' ? 'bg-blue-600 text-blue-100 shrink-0' : step.type === 'audio' ? 'bg-amber-600 text-amber-100 shrink-0' : step.type === 'video' ? 'bg-rose-600 text-rose-100 shrink-0' : 'bg-purple-600 text-purple-100 shrink-0'}>
+                            {step.type === 'text' ? '📝' : step.type === 'audio' ? '🎙️' : step.type === 'video' ? '🎬' : '🖼️'} #{idx + 1}
                           </Badge>
                           {step.type === 'text' ? (
                             <p className="text-gray-300 text-sm whitespace-pre-wrap">{step.content}</p>
                           ) : (
-                            <span className="text-gray-400 text-sm">[imagem]</span>
+                            <span className="text-gray-400 text-sm">{step.type === 'audio' ? '[áudio]' : step.type === 'video' ? '[vídeo]' : '[imagem]'}{step.filename ? ` — ${step.filename}` : ''}</span>
                           )}
                         </div>
                       ))}

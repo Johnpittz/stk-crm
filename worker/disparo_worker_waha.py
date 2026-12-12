@@ -6,8 +6,8 @@ Substitui /root/disparo_worker.py (Evolution API) — docs/plano-migracao-waha.m
 
 Comportamento (espelha o worker original documentado em PROGRESSO.MD, Fase 12):
   - Poll a cada 5s no Supabase por bulk_campaigns com status='running'
-  - Envia via WAHA (sendText/sendImage) usando a sessão da campanha (instancia)
-  - Fluxo de mensagens (fluxo_mensagens: texto/imagem) com intervalo_passos entre passos
+  - Envia via WAHA (sendText/sendImage/sendVoice/sendVideo) usando a sessão da campanha (instancia)
+  - Fluxo de mensagens (fluxo_mensagens: texto/imagem/áudio/vídeo) com intervalo_passos entre passos
   - delay_inicial antes do primeiro contato; intervalo entre contatos
   - Substituição de {{nome}} (lookup em clientes.telefone) e {{telefone}}
   - Contadores sent/failed atualizados por contato; logs em disparo_logs
@@ -52,6 +52,21 @@ MONITOR_SESSOES_SEG = float(os.environ.get("DISPARO_MONITOR_SESSOES", "21600"))
 # e a sessao vai para FAILED. Cortamos ANTES disso: o ban nao resolve
 # escaneando QR, so esperando o prazo.
 LIMITE_SESSAO = int(os.environ.get("DISPARO_LIMITE_SESSAO", "45"))
+# AGENDAMENTO FASE 2 (09/12) — ritmo diário: campanha com `por_dia`
+# (migration 111 do CRM) troca o LIMITE_SESSAO vitalício por tetos do
+# dia. Teto de segurança DA SESSÃO no dia, somando todas as campanhas
+# dela (mesma unidade do LIMITE_SESSAO: contato com todos os passos
+# ok). 40 = abaixo do gatilho de ban (~50), como o LIMITE_SESSAO.
+LIMITE_SESSAO_DIA = int(os.environ.get("DISPARO_LIMITE_SESSAO_DIA", "40"))
+# America/Sao_Paulo não tem horário de verão desde 2019: UTC-3 fixo.
+# (zoneinfo dependeria do tzdata do sistema; o offset fixo é exato
+# para qualquer data atual e não quebra em imagem slim sem tzdata.)
+FUSO_SP = timezone(timedelta(hours=-3))
+# Campanha de ritmo que bateu a cota de hoje: o loop principal (poll
+# de 5s) nem tenta reprocessar por esta janela — sem isso, cada ciclo
+# gastaria claim + status da sessão + contagem de logs até virar o dia.
+RITMO_ESPERA_SEG = 120
+_RITMO_ESPERA_ATE: dict = {}
 # Padrão 1 = dry-run (só imprime). Na Fase 0 os handlers são somente-leitura;
 # nas Fases 1/2 cada handler ganha o próprio corte de segurança.
 AGENDADOR_DRY_RUN = os.environ.get("AGENDADOR_DRY_RUN", "1").strip().lower() not in ("0", "false", "no")
@@ -382,6 +397,24 @@ def montar_passos(campaign: dict) -> list:
                         "index": i,
                     }
                 )
+            elif tipo in ("audio", "video") and (p.get("url") or p.get("base64")):
+                # 12/12 — áudio chega como MENSAGEM DE VOZ (sendVoice) e
+                # vídeo como sendVideo; defaults por tipo quando o passo
+                # não traz mimetype/filename.
+                if tipo == "audio":
+                    mime_padrao, arq_padrao = "audio/mpeg", "audio.mp3"
+                else:
+                    mime_padrao, arq_padrao = "video/mp4", "video.mp4"
+                passos.append(
+                    {
+                        "type": tipo,
+                        "url": p.get("url"),
+                        "base64": p.get("base64"),
+                        "mimetype": p.get("mimetype") or mime_padrao,
+                        "filename": p.get("filename") or arq_padrao,
+                        "index": i,
+                    }
+                )
         if passos:
             return passos
 
@@ -410,11 +443,20 @@ def passo_payload(passo: dict, chat_id: str, session: str, nome: str, telefone: 
             "chatId": chat_id,
             "text": substituir_variaveis(passo["content"], nome, telefone),
         }
-    # image
+    # mídia (image/audio/video): mesmo formato de arquivo do WAHA
     if passo.get("url"):
         file = {"url": passo["url"], "mimetype": passo["mimetype"]}
     else:
         file = {"data": limpar_base64(passo["base64"]), "mimetype": passo["mimetype"]}
+    tipo = passo["type"]
+    if tipo == "audio":
+        # Áudio = mensagem de voz (bolha do WhatsApp), não arquivo solto.
+        file["filename"] = passo.get("filename") or "audio.mp3"
+        return "sendVoice", {"session": session, "chatId": chat_id, "file": file}
+    if tipo == "video":
+        file["filename"] = passo.get("filename") or "video.mp4"
+        return "sendVideo", {"session": session, "chatId": chat_id, "file": file}
+    # image
     file["filename"] = passo.get("filename") or "imagem.jpg"
     return "sendImage", {"session": session, "chatId": chat_id, "file": file}
 
@@ -442,6 +484,65 @@ def reclamar_campanha(campaign_id: str) -> bool:
     return status == 200 and isinstance(data, list) and len(data) == 1
 
 
+# ─── AGENDAMENTO FASE 1 (09/12) — disparos agendados ──────────────────
+# A UI grava o disparo com status 'agendada' + `agendado_para` (migration
+# 109 do CRM). A cada ciclo do agendador (60s), os vencidos viram
+# 'running' e o loop principal os processa como qualquer disparo
+# imediato. Sem tocar no LIMITE_SESSAO nem nas rotinas existentes.
+
+def disparo_agendado_vencido(disparo: dict, agora: datetime) -> bool:
+    """Puro/testável: True se está 'agendada' e o horário já chegou."""
+    if (disparo or {}).get("status") != "agendada":
+        return False
+    para = agd._parse_quando((disparo or {}).get("agendado_para"))
+    return para is not None and para <= agora
+
+
+def buscar_agendadas() -> list:
+    # select=* de propósito: sem a migration 109 a coluna `agendado_para`
+    # não existe e um select nomeado quebraria o ciclo; sem a coluna,
+    # nenhuma linha está 'agendada' de qualquer forma.
+    status, data = supabase_rest(
+        "GET", "bulk_campaigns", "?status=eq.agendada&select=*&order=created_at.asc"
+    )
+    if status != 200 or not isinstance(data, list):
+        print(f"[Worker] Erro ao buscar disparos agendados: HTTP {status} {data}", file=sys.stderr)
+        return []
+    return data
+
+
+def _promover_disparo(campaign_id: str) -> bool:
+    """Claim da promoção: só vira 'running' se AINDA estiver 'agendada'."""
+    status, data = supabase_rest(
+        "PATCH",
+        "bulk_campaigns",
+        f"?id=eq.{campaign_id}&status=eq.agendada&select=id",
+        {"status": "running", "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+    return status == 200 and isinstance(data, list) and len(data) == 1
+
+
+def promover_agendadas(agora=None, buscar=None, promover=None) -> list:
+    """Um ciclo de promoção dos agendados vencidos. Nunca lança exceção.
+    Retorna os ids promovidos. I/O injetável para teste (buscar/promover)."""
+    agora = agora or datetime.now(timezone.utc)
+    buscar = buscar or buscar_agendadas
+    promover = promover or _promover_disparo
+    promovidos: list = []
+    try:
+        for disparo in buscar() or []:
+            if not disparo_agendado_vencido(disparo, agora):
+                continue
+            if promover(disparo.get("id")):
+                promovidos.append(disparo.get("id"))
+                print(f"[Agendador] Disparo agendado '{disparo.get('name')}' "
+                      f"({disparo.get('id')}) promovido a running "
+                      f"(agendado para {disparo.get('agendado_para')})")
+    except Exception as e:  # nunca derrubar o ciclo do agendador
+        print(f"[Worker] Erro ao promover disparos agendados: {e}", file=sys.stderr)
+    return promovidos
+
+
 def atualizar_contadores(campaign_id: str, sent: int, failed: int, status=None, error_log=None):
     body = {"sent": sent, "failed": failed}
     if status:
@@ -458,20 +559,48 @@ def status_atual(campaign_id: str) -> str:
     return ""
 
 
-def registrar_log(campaign_id, phone, step_index, step_type, ok, detail=None):
-    supabase_rest(
-        "POST",
-        "disparo_logs",
-        "",
-        {
-            "campaign_id": campaign_id,
-            "contact_phone": phone,
-            "step_index": step_index,
-            "step_type": step_type,
-            "status": "ok" if ok else "err",
-            "detail": detail,
-        },
-    )
+def extrair_message_id(body):
+    """Id da mensagem na resposta de envio do WAHA (sendText/sendImage).
+
+    O WAHA devolve o objeto da mensagem com `id` no topo (ex.:
+    'true_5562999990000@c.us_4CC5...'); algumas respostas aninham o id
+    em `message`/`data`. Sem id reconhecível, devolve None.
+    """
+    if not isinstance(body, dict):
+        return None
+    candidatos = [body.get("id")]
+    for chave in ("message", "data"):
+        sub = body.get(chave)
+        if isinstance(sub, dict):
+            candidatos.append(sub.get("id"))
+    for cand in candidatos:
+        if isinstance(cand, str) and cand.strip():
+            return cand
+    return None
+
+
+def registrar_log(campaign_id, phone, step_index, step_type, ok, detail=None,
+                  waha_message_id=None):
+    row = {
+        "campaign_id": campaign_id,
+        "contact_phone": phone,
+        "step_index": step_index,
+        "step_type": step_type,
+        "status": "ok" if ok else "err",
+        "detail": detail,
+    }
+    if waha_message_id:
+        # Fase 4 (migration 110): o id liga este log aos eventos
+        # message.ack do webhook, que alimentam Entregues/Lidos.
+        # Best-effort: pré-migration a coluna não existe, o POST volta
+        # erro e regravamos SEM o id — o log do envio nunca se perde
+        # por causa do ack.
+        status, _resp = supabase_rest(
+            "POST", "disparo_logs", "", {**row, "waha_message_id": waha_message_id}
+        )
+        if status in (200, 201):
+            return
+    supabase_rest("POST", "disparo_logs", "", row)
 
 
 _nome_cache: dict = {}
@@ -500,10 +629,205 @@ def resolver_nome(telefone: str) -> str:
     return nome
 
 
+
+# ─── AGENDAMENTO FASE 2 (09/12) — ritmo diário ───────────────────────
+# A UI grava `por_dia` (migration 111) quando o João escolhe "Enviar
+# aos poucos" no Novo Disparo. Campanha COM por_dia troca o
+# LIMITE_SESSAO vitalício por dois tetos do dia (dia civil de
+# America/Sao_Paulo):
+#   (a) orçamento da campanha no dia = por_dia;
+#   (b) teto da sessão no dia = LIMITE_SESSAO_DIA, somando TODAS as
+#       campanhas da mesma sessão.
+# A contagem sai de disparo_logs (mesma unidade do LIMITE_SESSAO:
+# contato com todos os passos ok). Ao bater qualquer teto o worker
+# para SEM mudar o status — a campanha continua 'running' e o loop
+# principal retoma no dia seguinte, do offset (sent+failed) de sempre.
+# Campanha 'agendada' com por_dia é promovida pela Fase 1 e cai aqui.
+
+def janela_dia_sp(agora=None):
+    """(inicio, fim) em UTC do dia civil de America/Sao_Paulo que
+    contém `agora`, como strings ISO com 'Z' (o '+' do +00:00 vira
+    espaço na query string e o PostgREST responde 400 — mesmo
+    cuidado de _janela)."""
+    agora = agora or datetime.now(timezone.utc)
+    dia = agora.astimezone(FUSO_SP).date()
+    inicio = datetime(dia.year, dia.month, dia.day,
+                      tzinfo=FUSO_SP).astimezone(timezone.utc)
+    fim = inicio + timedelta(days=1)
+    fmt = "%Y-%m-%dT%H:%M:%S.%fZ"
+    return inicio.strftime(fmt), fim.strftime(fmt)
+
+
+def contar_contatos_enviados(logs, campanha_id=None):
+    """Puro/testável: quantos contatos foram ENVIADOS (todos os passos
+    ok) nas linhas de disparo_logs de um dia.
+
+    Agrupa por (campanha, telefone) só com passos de envio (o passo
+    'check', de existência do número, não é envio): contato enviado =
+    pelo menos um passo ok e NENHUM passo com erro — um passo que
+    falhou no meio quebra a sequência (o worker dá break), então esse
+    contato contou como `failed`, não como `sent`. Telefone repetido
+    na mesma campanha conta uma vez só: nos logs não há como
+    distinguir as duas passagens (o progresso/offset segue vindo do
+    contador `sent` da campanha; isto aqui é só a cota do dia)."""
+    grupos: dict = {}
+    for log in logs or []:
+        if not isinstance(log, dict):
+            continue
+        if log.get("step_type") in (None, "check"):
+            continue
+        cid = log.get("campaign_id")
+        if campanha_id is not None and cid != campanha_id:
+            continue
+        chave = (cid, log.get("contact_phone"))
+        ok, err = grupos.get(chave, (False, False))
+        if log.get("status") == "ok":
+            ok = True
+        else:
+            err = True
+        grupos[chave] = (ok, err)
+    return sum(1 for ok, err in grupos.values() if ok and not err)
+
+
+def buscar_logs_envio_do_dia(agora=None, rest=None):
+    """Linhas de envio de disparo_logs do dia (SP), paginado de 1000
+    em 1000 (teto de resposta do PostgREST). Em falha de leitura
+    devolve None — quem chama trata None como 'não sei a cota; não
+    envia neste ciclo'."""
+    rest = rest or supabase_rest
+    inicio, fim = janela_dia_sp(agora)
+    logs: list = []
+    offset = 0
+    while True:
+        query = ("?select=campaign_id,contact_phone,step_type,status"
+                 f"&created_at=gte.{inicio}&created_at=lt.{fim}"
+                 "&step_type=neq.check&order=created_at.asc"
+                 f"&limit=1000&offset={offset}")
+        status, data = rest("GET", "disparo_logs", query)
+        if status != 200 or not isinstance(data, list):
+            print(f"[Worker] Erro ao contar envios do dia: "
+                  f"HTTP {status} {data}", file=sys.stderr)
+            return None
+        logs.extend(data)
+        if len(data) < 1000:
+            return logs
+        offset += 1000
+
+
+def ids_campanhas_da_sessao(session, rest=None):
+    """Ids das campanhas que usam a sessão — o teto diário da sessão
+    soma as campanhas irmãs, não só a que está processando."""
+    rest = rest or supabase_rest
+    status, data = rest(
+        "GET", "bulk_campaigns",
+        f"?instancia=eq.{urllib.parse.quote(str(session))}&select=id")
+    if status != 200 or not isinstance(data, list):
+        return []
+    return [c.get("id") for c in data if c.get("id")]
+
+
+def orcamento_ritmo(campaign, session, agora=None, rest=None,
+                    buscar_logs=None, teto_sessao_dia=None):
+    """Quanto a campanha de ritmo ainda pode enviar HOJE.
+
+    Devolve {por_dia, enviados_campanha, enviados_sessao,
+    restante_campanha, restante_sessao, restante} — `restante` é o
+    menor dos dois. Teto da sessão <= 0 desliga aquele teto. Se a
+    contagem falhar, devolve None (o worker aguarda o próximo ciclo
+    em vez de enviar sem saber a cota)."""
+    por_dia = int(campaign.get("por_dia") or 0)
+    teto = LIMITE_SESSAO_DIA if teto_sessao_dia is None else teto_sessao_dia
+    buscar_logs = buscar_logs or buscar_logs_envio_do_dia
+    logs = buscar_logs(agora=agora, rest=rest)
+    if logs is None:
+        return None
+    enviados_campanha = contar_contatos_enviados(logs, campaign.get("id"))
+    ids = set(ids_campanhas_da_sessao(session, rest=rest))
+    ids.add(campaign.get("id"))
+    enviados_sessao = contar_contatos_enviados(
+        [l for l in logs if l.get("campaign_id") in ids])
+    restante_campanha = max(por_dia - enviados_campanha, 0)
+    restante_sessao = (max(teto - enviados_sessao, 0)
+                       if teto and teto > 0 else restante_campanha)
+    return {
+        "por_dia": por_dia,
+        "enviados_campanha": enviados_campanha,
+        "enviados_sessao": enviados_sessao,
+        "restante_campanha": restante_campanha,
+        "restante_sessao": restante_sessao,
+        "restante": min(restante_campanha, restante_sessao),
+    }
+
+
+def _ritmo_aguardar(cid, segundos=RITMO_ESPERA_SEG):
+    _RITMO_ESPERA_ATE[cid] = time.time() + segundos
+
+
+def _ritmo_em_espera(cid) -> bool:
+    return time.time() < _RITMO_ESPERA_ATE.get(cid, 0)
+
+
+# ─── AGENDAMENTO FASE 3 (10/12) — janela de horário de envio ─────────
+# A UI grava `janela_inicio`/`janela_fim` (migration 112, colunas time)
+# quando o João ativa "Só dentro de um horário" no Novo Disparo. Fora
+# da janela o worker aguarda SEM enviar e SEM mudar o status — a
+# campanha segue 'running' e o loop retoma quando a janela abre, com a
+# mesma espera curta do ritmo (Fase 2). Janela que viraria a
+# meia-noite (fim <= início) NÃO é suportada nesta versão: a UI valida
+# na criação, e aqui uma janela inválida é tratada como "sem janela"
+# (nunca trava a campanha). Campanha sem janela: comportamento
+# idêntico ao de hoje. Janela + ritmo combinam: a cota do dia só anda
+# dentro da janela.
+
+def _minutos_da_hora(valor):
+    """'HH:MM' ou 'HH:MM:SS' (o Postgres devolve a coluna time com
+    segundos) -> minutos desde 00:00. Inválido -> None."""
+    if not valor:
+        return None
+    partes = str(valor).strip().split(":")
+    try:
+        h = int(partes[0])
+        m = int(partes[1]) if len(partes) > 1 else 0
+    except (ValueError, IndexError):
+        return None
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return None
+    return h * 60 + m
+
+
+def janela_envio(campaign):
+    """(inicio_min, fim_min) da janela da campanha, ou None quando
+    não há janela válida (colunas ausentes, valores ruins ou fim <=
+    início — virada de meia-noite fora do escopo desta versão)."""
+    ini = _minutos_da_hora(campaign.get("janela_inicio"))
+    fim = _minutos_da_hora(campaign.get("janela_fim"))
+    if ini is None or fim is None or fim <= ini:
+        return None
+    return ini, fim
+
+
+def dentro_da_janela_envio(campaign, agora=None):
+    """True quando pode enviar agora: sem janela (sempre True) ou o
+    horário atual de America/Sao_Paulo dentro de [início, fim)."""
+    j = janela_envio(campaign)
+    if j is None:
+        return True
+    agora = agora or datetime.now(timezone.utc)
+    local = agora.astimezone(FUSO_SP)
+    minutos = local.hour * 60 + local.minute
+    return j[0] <= minutos < j[1]
+
+
 # ─── Processamento ────────────────────────────────────────────────────
 
 def processar_campanha(campaign: dict) -> None:
     cid = campaign["id"]
+    # AGENDAMENTO FASE 2 — campanha de ritmo que já bateu a cota de
+    # hoje fica em espera curta: nem reclama, nem consulta nada.
+    # AGENDAMENTO FASE 3 — a mesma espera vale para a campanha com
+    # janela de horário aguardando a janela abrir.
+    if (campaign.get("por_dia") or janela_envio(campaign)) and _ritmo_em_espera(cid):
+        return
     if not reclamar_campanha(cid):
         print(f"[Worker] Campanha {cid} não reclamada (outro worker?) — pulando")
         return
@@ -540,9 +864,41 @@ def processar_campanha(campaign: dict) -> None:
                              status="failed", error_log=motivo)
         return
 
+    # AGENDAMENTO FASE 3 — janela de horário: fora dela, aguarda sem
+    # enviar e sem mudar o status (segue 'running'; o loop retoma
+    # quando a janela abrir). Sem janela, `dentro_da_janela_envio`
+    # devolve True e nada muda. A conferência vem antes do orçamento
+    # do ritmo: fora da janela nem vale gastar a contagem do dia.
+    if not dentro_da_janela_envio(campaign):
+        _ritmo_aguardar(cid)
+        print(f"[Worker] JANELA: campanha '{campaign.get('name')}' fora "
+              f"da janela de envio ({campaign.get('janela_inicio')} as "
+              f"{campaign.get('janela_fim')}) — aguardando abrir",
+              file=sys.stderr)
+        return
+
+    # AGENDAMENTO FASE 2 — campanha COM por_dia troca o limite
+    # vitalício pelos tetos do dia: bateu a cota, para SEM mudar o
+    # status (segue 'running'; amanhã o loop retoma do mesmo offset).
+    ritmo = None
+    if campaign.get("por_dia"):
+        ritmo = orcamento_ritmo(campaign, session)
+        if ritmo is None or ritmo["restante"] <= 0:
+            _ritmo_aguardar(cid)
+            if ritmo is None:
+                print(f"[Worker] RITMO: campanha {cid} — contagem do dia "
+                      f"indisponível; aguardando o próximo ciclo",
+                      file=sys.stderr)
+            else:
+                print(f"[Worker] RITMO: campanha '{campaign.get('name')}' "
+                      f"já enviou {ritmo['enviados_campanha']}/"
+                      f"{ritmo['por_dia']} hoje (sessão {session}: "
+                      f"{ritmo['enviados_sessao']} no dia) — retoma amanhã",
+                      file=sys.stderr)
+            return
     # Já passou do limite em lote anterior? Não avança mais (o ban do
     # WhatsApp não resolve escaneando QR, só esperando o prazo).
-    if LIMITE_SESSAO > 0 and sent >= LIMITE_SESSAO:
+    elif LIMITE_SESSAO > 0 and sent >= LIMITE_SESSAO:
         motivo = (f"Limite de {LIMITE_SESSAO} mensagens por sessão já atingido "
                   f"({sent} enviadas) — faça um novo lote mais tarde.")
         print(f"[Worker] LIMITE: {motivo}", file=sys.stderr)
@@ -562,6 +918,29 @@ def processar_campanha(campaign: dict) -> None:
         st = status_atual(cid)
         if st != "running":
             print(f"[Worker] Campanha {cid} status='{st}' — parando")
+            return
+
+        # AGENDAMENTO FASE 2 — cota do dia conferida ANTES de cada
+        # contato (os contadores locais descem a cada envio ok):
+        # bateu, para sem tocar no status; amanhã continua daqui. A
+        # conferência fica antes do contato — nunca depois — para o
+        # último contato da lista ainda fechar a campanha 'completed'.
+        if ritmo is not None and ritmo["restante"] <= 0:
+            _ritmo_aguardar(cid)
+            print(f"[Worker] RITMO: cota do dia atingida na campanha "
+                  f"'{campaign.get('name')}' — retoma amanhã",
+                  file=sys.stderr)
+            return
+
+        # AGENDAMENTO FASE 3 — a janela pode FECHAR no meio do envio
+        # (ritmo + janela: a cota do dia só anda dentro da janela):
+        # fechou, para sem tocar no status e retoma quando abrir, do
+        # mesmo offset. Sem janela, a conferência é sempre True.
+        if not dentro_da_janela_envio(campaign):
+            _ritmo_aguardar(cid)
+            print(f"[Worker] JANELA: a janela de envio fechou no meio "
+                  f"da campanha '{campaign.get('name')}' — retoma "
+                  f"quando abrir", file=sys.stderr)
             return
 
         contato = numbers[idx]
@@ -610,7 +989,8 @@ def processar_campanha(campaign: dict) -> None:
             if not ok:
                 ok_all = False
                 detail = str(body)[:500]
-            registrar_log(cid, telefone, passo.get("index", 0), passo["type"], ok, detail)
+            registrar_log(cid, telefone, passo.get("index", 0), passo["type"], ok, detail,
+                          waha_message_id=extrair_message_id(body) if ok else None)
             if not ok:
                 print(f"[Worker] ERRO {endpoint} {chat_id}: {body}", file=sys.stderr)
                 sessao_caiu = sessao_morta(body)
@@ -620,6 +1000,11 @@ def processar_campanha(campaign: dict) -> None:
 
         if ok_all:
             sent += 1
+            if ritmo is not None:
+                ritmo["restante_campanha"] -= 1
+                ritmo["restante_sessao"] -= 1
+                ritmo["restante"] = min(ritmo["restante_campanha"],
+                                        ritmo["restante_sessao"])
         else:
             failed += 1
         atualizar_contadores(cid, sent, failed)
@@ -643,7 +1028,8 @@ def processar_campanha(campaign: dict) -> None:
             return
 
         # ── Limite da sessão: corta ANTES do gatilho do ban ────────────
-        if LIMITE_SESSAO > 0 and sent >= LIMITE_SESSAO:
+        # (só sem ritmo: campanha com por_dia usa os tetos do dia)
+        if ritmo is None and LIMITE_SESSAO > 0 and sent >= LIMITE_SESSAO:
             motivo = (f"Limite de {LIMITE_SESSAO} mensagens por sessão atingido "
                       f"(o WhatsApp bane por volta de 50 para números frios). "
                       f"Campanha pausada — faça um novo lote mais tarde.")
@@ -656,7 +1042,22 @@ def processar_campanha(campaign: dict) -> None:
             time.sleep(intervalo)
 
     final_status = "completed" if sent > 0 else "failed"
-    atualizar_contadores(cid, sent, failed, status=final_status)
+    if final_status == "failed":
+        # 12/12 (correção do Painel de Envios): TODA transição para
+        # 'failed' precisa nascer explicada. Esta fechava sem error_log —
+        # e quando o loop não processava ninguém (0 enviados, 0 falhas),
+        # o painel mostrava um "falhou 0/0" fantasma, sem motivo em
+        # lugar nenhum. O motivo distingue os dois casos.
+        if failed > 0:
+            motivo_final = (f"Nenhuma mensagem enviada: {failed} contato(s) "
+                            f"processado(s) falharam — ver os registros de envio")
+        else:
+            motivo_final = ("Campanha encerrada sem processar nenhum contato "
+                            "(0 enviados e 0 falhas registrados)")
+        atualizar_contadores(cid, sent, failed, status=final_status,
+                             error_log=motivo_final)
+    else:
+        atualizar_contadores(cid, sent, failed, status=final_status)
     print(f"[Worker] Campanha {cid} finalizada: {final_status} (sent={sent}, failed={failed})")
 
 
@@ -1087,6 +1488,11 @@ def _salvar_rotina(rotina_id, patch):
 
 def loop_agendador(dry_run: bool = AGENDADOR_DRY_RUN) -> list:
     """Um ciclo do agendador. Nunca lança exceção. Retorna o relatório."""
+    # AGENDAMENTO FASE 1 — promover os disparos agendados vencidos a
+    # 'running' a cada ciclo. NÃO é rotina de worker_rotinas nem entra
+    # no dry_run das rotinas: é o caminho normal de envio, como o loop
+    # principal (que também não tem dry_run).
+    promover_agendadas()
     rotinas = _buscar_rotinas()
     if rotinas is None:
         return []

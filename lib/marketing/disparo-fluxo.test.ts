@@ -197,3 +197,135 @@ describe('prepararPassosDoFluxo — imagem sobe pro Storage', () => {
     expect(passos[0].base64).toBe('/9j/4AAQSkZJRgABAQ==')
   })
 })
+
+describe('prepararPassosDoFluxo — áudio e vídeo sobem pro Storage (12/12)', () => {
+  const audioUri = 'data:audio/mpeg;base64,SUQzBAAAAAAA'
+  const videoUri = 'data:video/mp4;base64,AAAAIGZ0eXBpc29t'
+
+  it('áudio em base64 vira {type:audio, url, mimetype, filename} e o upload recebe base64 LIMPO', async () => {
+    const upload = vi.fn(async () => 'https://cdn/x.mp3')
+    const passos = await prepararPassosDoFluxo(
+      [
+        {
+          type: 'audio',
+          base64: audioUri,
+          mimetype: 'audio/mpeg',
+          filename: 'recado.mp3',
+        },
+      ],
+      upload,
+    )
+    expect(upload).toHaveBeenCalledWith('SUQzBAAAAAAA', 'audio/mpeg')
+    expect(passos[0]).toEqual({
+      type: 'audio',
+      url: 'https://cdn/x.mp3',
+      mimetype: 'audio/mpeg',
+      filename: 'recado.mp3',
+    })
+    expect(passos[0].base64).toBeUndefined()
+  })
+
+  it('vídeo em base64 vira {type:video, url, mimetype, filename}', async () => {
+    const upload = vi.fn(async () => 'https://cdn/x.mp4')
+    const passos = await prepararPassosDoFluxo(
+      [
+        {
+          type: 'video',
+          base64: videoUri,
+          mimetype: 'video/mp4',
+          filename: 'oferta.mp4',
+        },
+      ],
+      upload,
+    )
+    expect(upload).toHaveBeenCalledWith('AAAAIGZ0eXBpc29t', 'video/mp4')
+    expect(passos[0]).toEqual({
+      type: 'video',
+      url: 'https://cdn/x.mp4',
+      mimetype: 'video/mp4',
+      filename: 'oferta.mp4',
+    })
+  })
+
+  it('áudio sem filename sobe mesmo assim (o robô usa o default do tipo)', async () => {
+    const upload = vi.fn(async () => 'https://cdn/x.ogg')
+    const passos = await prepararPassosDoFluxo(
+      [{ type: 'audio', base64: 'data:audio/ogg;base64,T2dnUw==', mimetype: 'audio/ogg' }],
+      upload,
+    )
+    expect(passos[0]).toEqual({
+      type: 'audio',
+      url: 'https://cdn/x.ogg',
+      mimetype: 'audio/ogg',
+    })
+  })
+
+  it('upload de áudio falhou: mantém o passo com base64 JÁ LIMPO e o filename', async () => {
+    const upload = vi.fn(async () => null)
+    const passos = await prepararPassosDoFluxo(
+      [
+        {
+          type: 'audio',
+          base64: audioUri,
+          mimetype: 'audio/mpeg',
+          filename: 'recado.mp3',
+        },
+      ],
+      upload,
+    )
+    expect(passos[0].type).toBe('audio')
+    expect(passos[0].base64).toBe('SUQzBAAAAAAA')
+    expect(passos[0].mimetype).toBe('audio/mpeg')
+    expect(passos[0].filename).toBe('recado.mp3')
+    expect(passos[0].url).toBeUndefined()
+  })
+
+  it('upload de vídeo lançou exceção: mantém o passo com base64 limpo', async () => {
+    const upload = vi.fn(async () => {
+      throw new Error('storage fora')
+    })
+    const passos = await prepararPassosDoFluxo(
+      [{ type: 'video', base64: videoUri, mimetype: 'video/mp4', filename: 'v.mp4' }],
+      upload,
+    )
+    expect(passos[0].base64).toBe('AAAAIGZ0eXBpc29t')
+    expect(passos[0].url).toBeUndefined()
+  })
+
+  it('áudio/vídeo que já têm url não fazem upload de novo', async () => {
+    const upload = vi.fn(async () => 'https://cdn/novo')
+    const passos = await prepararPassosDoFluxo(
+      [
+        { type: 'audio', url: 'https://cdn/velho.mp3', mimetype: 'audio/mpeg', filename: 'a.mp3' },
+        { type: 'video', url: 'https://cdn/velho.mp4', mimetype: 'video/mp4', filename: 'v.mp4' },
+      ],
+      upload,
+    )
+    expect(upload).not.toHaveBeenCalled()
+    expect(passos[0].url).toBe('https://cdn/velho.mp3')
+    expect(passos[1].url).toBe('https://cdn/velho.mp4')
+  })
+
+  it('fluxo misto texto+áudio+vídeo+imagem preserva a ordem e só sobe a mídia', async () => {
+    const upload = vi.fn(async (_b: string, mime: string) => `https://cdn/${mime}`)
+    const passos = await prepararPassosDoFluxo(
+      [
+        { type: 'text', content: 'oi' },
+        { type: 'audio', base64: audioUri, mimetype: 'audio/mpeg', filename: 'a.mp3' },
+        { type: 'video', base64: videoUri, mimetype: 'video/mp4', filename: 'v.mp4' },
+        { type: 'image', base64: dataUri, mimetype: 'image/jpeg' },
+        { type: 'text', content: 'fim' },
+      ],
+      upload,
+    )
+    expect(passos.map((p) => p.type)).toEqual(['text', 'audio', 'video', 'image', 'text'])
+    expect(passos[1].url).toBe('https://cdn/audio/mpeg')
+    expect(passos[2].url).toBe('https://cdn/video/mp4')
+    expect(passos[3]).toEqual({
+      type: 'image',
+      url: 'https://cdn/image/jpeg',
+      mimetype: 'image/jpeg',
+    })
+    expect(upload).toHaveBeenCalledTimes(3)
+  })
+})

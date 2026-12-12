@@ -22,6 +22,7 @@ import {
   X,
   FileSpreadsheet,
   RefreshCw,
+  PhoneOff,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { resumoEnvios } from "./resumo-envios";
@@ -46,6 +47,10 @@ interface Campaign {
   campanha_id?: string | null;
   delivered?: number | null;
   read_count?: number | null;
+  /** motivo gravado quando a campanha morre (sessão caída, sem
+   *  mensagem, 0 envios...) — a API já devolve; o painel mostra na
+   *  linha expandida da Atividade recente (correção 12/12). */
+  error_log?: string | null;
   campanha?: { id: string; nome: string } | null;
 }
 
@@ -294,14 +299,53 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
     fetchCampaigns();
   }, [fetchCampaigns]);
 
+  // 12/12/2026 (correção do Painel de Envios) — pares (campanha,
+  // telefone) "sem WhatsApp" vindos de disparo_logs (status='err' +
+  // step_type='check'): é o que separa problema de LISTA de problema
+  // de ENVIO nos indicadores. Consulta leve e paginada (só as duas
+  // colunas de identificação); se falhar, o painel degrada para os
+  // contadores das campanhas (semWhatsApp fica 0).
+  const [semWhatsApp, setSemWhatsApp] = useState(0);
+  const fetchSemWhatsApp = useCallback(async () => {
+    try {
+      const pares = new Set<string>();
+      const pagina = 1000;
+      for (let inicio = 0; ; inicio += pagina) {
+        const { data, error } = await supabase
+          .from("disparo_logs")
+          .select("campaign_id, contact_phone")
+          .eq("status", "err")
+          .eq("step_type", "check")
+          .order("id", { ascending: true })
+          .range(inicio, inicio + pagina - 1);
+        if (error || !data) break;
+        for (const l of data) {
+          const tel = String(l.contact_phone || "").replace(/\D/g, "");
+          if (l.campaign_id && tel) pares.add(`${l.campaign_id}|${tel}`);
+        }
+        if (data.length < pagina) break;
+      }
+      setSemWhatsApp(pares.size);
+    } catch {
+      // sem os logs, os KPIs usam só as colunas das campanhas
+    }
+  }, [supabase]);
+
+  useEffect(() => {
+    fetchSemWhatsApp();
+  }, [fetchSemWhatsApp]);
+
   // Auto-refresh: atualiza campanhas a cada 5s (apenas se tem "running")
   useEffect(() => {
     const hasRunning = campaigns.some((c) => c.status === "running");
     if (!hasRunning) return;
 
-    const interval = setInterval(fetchCampaigns, 5000);
+    const interval = setInterval(() => {
+      fetchCampaigns();
+      fetchSemWhatsApp();
+    }, 5000);
     return () => clearInterval(interval);
-  }, [campaigns, fetchCampaigns]);
+  }, [campaigns, fetchCampaigns, fetchSemWhatsApp]);
 
   // Criar nova campanha
   const criarCampanha = async () => {
@@ -826,7 +870,7 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
 
           <ScrollArea className="flex-1 min-h-0">
             {(() => {
-              const r = resumoEnvios(campaigns);
+              const r = resumoEnvios(campaigns, semWhatsApp);
               // 21/10 — "não gravou no sistema": o painel só sumava os
               // agregados e NINGUÉM VIA o disparo feito. Atividade recente.
               const recentes = [...campaigns]
@@ -841,7 +885,7 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
               return (
                 <div className="space-y-4">
                   {/* KPIs */}
-                  <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
                     <Kpi
                       titulo="Mensagens enviadas"
                       valor={r.enviadas}
@@ -849,10 +893,16 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
                       icone={<CheckCircle className="h-4 w-4" />}
                     />
                     <Kpi
-                      titulo="Falhas"
-                      valor={r.falhas}
+                      titulo="Falhas de envio"
+                      valor={r.falhasEnvio}
                       cor="text-red-400"
                       icone={<XCircle className="h-4 w-4" />}
+                    />
+                    <Kpi
+                      titulo="Sem WhatsApp"
+                      valor={r.semWhatsApp}
+                      cor="text-orange-300"
+                      icone={<PhoneOff className="h-4 w-4" />}
                     />
                     <Kpi
                       titulo="Taxa de sucesso"
@@ -925,6 +975,12 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
                       <b className="text-white/70">{r.contatos.toLocaleString("pt-BR")}</b>{" "}
                       contatos na fila
                     </span>
+                    {r.contatosPausadas > 0 && (
+                      <span>
+                        <b className="text-white/70">{r.contatosPausadas.toLocaleString("pt-BR")}</b>{" "}
+                        em campanhas pausadas
+                      </span>
+                    )}
                     <span>
                       última atividade:{" "}
                       <b className="text-white/70">{formatarData(ultimaAtividade)}</b>
@@ -1061,6 +1117,14 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
                                       {c.delivered ?? "—"} / {c.read_count ?? "—"}
                                     </span>
                                   </p>
+                                  {c.error_log && (
+                                    <p className="col-span-2 text-red-300/80">
+                                      ⚠️ Motivo:{" "}
+                                      <span className="text-red-200">
+                                        {c.error_log}
+                                      </span>
+                                    </p>
+                                  )}
                                   <div className="col-span-2 text-white/40">
                                     💬 Mensagem:{" "}
                                     {(() => {

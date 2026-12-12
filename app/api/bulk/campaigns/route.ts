@@ -96,22 +96,25 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Upload de imagens no fluxo_mensagens
+    // Upload de mídia (imagem/áudio/vídeo) no fluxo_mensagens
     let fluxoFinal = fluxo_mensagens || null;
     if (fluxoFinal && Array.isArray(fluxoFinal)) {
       for (let i = 0; i < fluxoFinal.length; i++) {
         const step = fluxoFinal[i];
-        if (step.type === 'image' && step.base64 && step.mimetype) {
+        const ehMidia = step.type === 'image' || step.type === 'audio' || step.type === 'video';
+        if (ehMidia && step.base64 && step.mimetype) {
           try {
             // base64 PURO: a WAHA rejeita o prefixo data:...;base64, (bug 03/10)
             const base64Clean = step.base64.replace(/^data:[^;,]+;base64,/, "");
-            const url = await uploadMediaToStorage(base64Clean, step.mimetype, "disparos");
+            const url = await uploadMediaToStorage(base64Clean, step.mimetype, "disparos", step.filename || undefined);
             if (url) {
               // mimetype tem que viajar junto: sem ele o robô assume image/jpeg
-              fluxoFinal[i] = { type: 'image', url, mimetype: step.mimetype };
+              fluxoFinal[i] = step.type === 'image'
+                ? { type: 'image', url, mimetype: step.mimetype }
+                : { type: step.type, url, mimetype: step.mimetype, ...(step.filename ? { filename: step.filename } : {}) };
             }
           } catch (err: any) {
-            console.error(`[Bulk Campaigns] Erro upload imagem step ${i}:`, err.message);
+            console.error(`[Bulk Campaigns] Erro upload mídia step ${i}:`, err.message);
           }
         }
       }

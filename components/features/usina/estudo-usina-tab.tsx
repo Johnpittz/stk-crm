@@ -310,7 +310,7 @@ export function EstudoUsinaTab({ cliente, clienteId, vendedorNome, vendedorConta
       <div className="flex items-center gap-2">
         <Calculator className="h-5 w-5 text-[#3B64CF]" />
         <div>
-          <h3 className="text-white font-semibold">Estudo de usina solar</h3>
+          <h3 className="text-white font-semibold">Projeto de usina solar</h3>
           <p className="text-slate-400 text-sm">
             Dimensione o sistema e gere a proposta em minutos.
           </p>

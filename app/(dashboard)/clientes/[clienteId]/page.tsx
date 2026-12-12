@@ -202,9 +202,14 @@ const TABS: { id: TabId; label: string; icon: any }[] = [
   { id: "gestao_fatura", label: "Gestão de Fatura", icon: Receipt },
   // FASE B (17/10) — produtos novos com inserção manual
   { id: "mercado_livre", label: "Mercado Livre", icon: Store },
-  { id: "usina", label: "Usina Própria", icon: Sun },
+  // 12/12/2026 — aba "Usina Própria" OCULTA por decisão do João ("só esconder
+  // por enquanto"): só a exibição sai da barra. O conteúdo (PosVendaUsina +
+  // cadastro da linha "usina"), o tipo TabId, os dados e as rotas ficam
+  // intactos; sem a entrada em TABS, o deep link ?aba=usina deixa de ser
+  // honrado e a página abre na aba Dados. Para reexibir, recolocar a entrada
+  // { id: "usina", label: "Usina Própria", icon: Sun } nesta lista.
   //25/11 — Fase1 do estudo de usina (demo Reonic): dimensiona e gera proposta
-  { id: "estudo_usina", label: "Estudo Usina", icon: Calculator },
+  { id: "estudo_usina", label: "Projeto Usina", icon: Calculator },
   //25/11 — Fase2-C: checklist da visita técnica (estilo Reonic)
   { id: "visita_tecnica", label: "Visita Técnica", icon: ClipboardCheck },
   { id: "atendimentos", label: "Atendimentos", icon: Headphones },
