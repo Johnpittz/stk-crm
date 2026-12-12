@@ -14,20 +14,17 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { uploadMediaToStorage } from "@/lib/media-storage";
+import { uploadMediaToStorage, LIMITE_AUDIO_VIDEO_BYTES } from "@/lib/media-storage";
 
 export const dynamic = "force-dynamic";
 
-/** Teto de áudio/vídeo no disparo: 16 MB (limite prático do WhatsApp). */
-export const LIMITE_AUDIO_VIDEO_BYTES = 16 * 1024 * 1024;
-
 /** Família do mimetype ("audio/ogg; codecs=opus" → "audio"). */
-export function familiaMime(mimetype: string): string {
+function familiaMime(mimetype: string): string {
   return String(mimetype || "").split(";")[0].trim().toLowerCase().split("/")[0] || "";
 }
 
 /** Tamanho em bytes do conteúdo de um base64 (sem decodificar). */
-export function tamanhoBase64Bytes(base64: string): number {
+function tamanhoBase64Bytes(base64: string): number {
   const limpo = String(base64 || "").replace(/\s/g, "");
   if (!limpo) return 0;
   const padding = limpo.endsWith("==") ? 2 : limpo.endsWith("=") ? 1 : 0;

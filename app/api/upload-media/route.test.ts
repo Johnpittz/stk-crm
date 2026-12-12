@@ -1,6 +1,7 @@
 import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
-import { POST, LIMITE_AUDIO_VIDEO_BYTES } from './route'
+import { POST } from './route'
+import { LIMITE_AUDIO_VIDEO_BYTES } from '@/lib/media-storage'
 
 /**
  * POST /api/upload-media — regras dos passos de mídia do disparo (12/12):
@@ -12,6 +13,7 @@ import { POST, LIMITE_AUDIO_VIDEO_BYTES } from './route'
 const uploads: Array<{ base64: string; mimetype: string; prefix: string; filename?: string }> = []
 
 vi.mock('@/lib/media-storage', () => ({
+  LIMITE_AUDIO_VIDEO_BYTES: 16 * 1024 * 1024,
   uploadMediaToStorage: vi.fn(
     async (base64: string, mimetype: string, prefix: string, filename?: string) => {
       uploads.push({ base64, mimetype, prefix, filename })

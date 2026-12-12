@@ -107,3 +107,9 @@ export function extensaoArquivo(mime: string, fileName?: string): string {
 
   return "bin";
 }
+
+/** Teto de áudio/vídeo no disparo: 16 MB (limite prático do WhatsApp).
+ *  Vive aqui (e não na rota) porque arquivos route.ts do Next só podem
+ *  exportar os campos de rota — exportar a constante da rota quebra o
+ *  `next build` ("is not a valid Route export field"). */
+export const LIMITE_AUDIO_VIDEO_BYTES = 16 * 1024 * 1024;
