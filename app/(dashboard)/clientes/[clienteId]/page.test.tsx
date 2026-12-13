@@ -160,7 +160,8 @@ describe("/clientes/[clienteId] — abas", () => {
     window.history.replaceState({}, "", "/clientes/c1?aba=gestao_fatura");
     render(<ClienteDetalhePage />);
     await aguardarFicha();
-    await waitFor(() => expect(screen.getByText(/Adicionar fatura/i)).toBeTruthy());
+    // 13/12/2026 — a aba virou o painel GFAT: o marco visível é "Nova análise"
+    await waitFor(() => expect(screen.getByText(/Nova análise/i)).toBeTruthy());
     expect(estado.consultas).toContain("cliente_pasta_linhas");
   });
 

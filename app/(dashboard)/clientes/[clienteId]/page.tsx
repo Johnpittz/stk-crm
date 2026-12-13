@@ -56,7 +56,8 @@ import {
   Calculator,
   ClipboardCheck,
 } from "lucide-react";
-import { TabLinhaSimples, TabGestaoFatura } from "@/components/features/clientes/tabs-linhas";
+import { TabLinhaSimples } from "@/components/features/clientes/tabs-linhas";
+import { GfatTab } from "@/components/features/clientes/gfat-tab";
 import { EstudoUsinaTab } from "@/components/features/usina/estudo-usina-tab";
 import { VisitaTecnicaTab } from "@/components/features/usina/visita-tecnica-tab";
 import { PosVendaUsina } from "@/components/features/usina/pos-venda-usina";
@@ -855,7 +856,8 @@ export default function ClienteDetalhePage() {
         )}
 
         {!tabLoading && activeTab === "gestao_fatura" && (
-          <TabGestaoFatura
+          <GfatTab
+            clienteId={clienteId}
             registros={linhasCliente.gestao_fatura ?? []}
             onSalvar={(dados, id) => salvarLinha("gestao_fatura", dados, id)}
             onExcluir={(id) => excluirLinha("gestao_fatura", id)}
