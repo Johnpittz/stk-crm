@@ -9,6 +9,24 @@ import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/re
 import { SucessoPorHorario, querySucessoHorario } from "./sucesso-por-horario";
 import { FILTROS_DISPAROS_INICIAL, type FiltrosDisparos } from "@/lib/disparo/filtros-disparos";
 
+// jsdom não tem scrollIntoView (radix Select precisa) nem pointer capture
+// — mesmo stub de modal-nova-venda.test.tsx, agora que os controles da
+// Parte 2 são Select (Radix).
+if (typeof Element !== "undefined") {
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
+  if (!Element.prototype.hasPointerCapture) {
+    Element.prototype.hasPointerCapture = () => false;
+  }
+  if (!Element.prototype.setPointerCapture) {
+    Element.prototype.setPointerCapture = () => {};
+  }
+  if (!Element.prototype.releasePointerCapture) {
+    Element.prototype.releasePointerCapture = () => {};
+  }
+}
+
 const comFiltro = (parcial: Partial<FiltrosDisparos>): FiltrosDisparos => ({
   ...FILTROS_DISPAROS_INICIAL,
   ...parcial,
@@ -102,6 +120,18 @@ describe("SucessoPorHorario — Parte 1: obedece à barra da Visão Geral", () =
   });
 });
 
+// Os controles da Parte 2 são Select (Radix), como nas barras de
+// filtro da tela (correção visual das 12:14 — nada de <select>
+// nativo): a interação segue o padrão da casa (o mesmo de
+// modal-nova-venda.test.tsx): abre o combobox e clica na opção.
+function escolherOpcao(gatilho: HTMLElement, nome: string) {
+  fireEvent.pointerDown(gatilho, { button: 0 });
+  fireEvent.pointerUp(gatilho, { button: 0 });
+  fireEvent.click(gatilho);
+  fireEvent.click(screen.getByRole("option", { name: nome }));
+}
+const combobox = (nome: RegExp) => screen.getByRole("combobox", { name: nome });
+
 describe("SucessoPorHorario — Parte 2: ordenar e cortar (só exibição)", () => {
   const DUAS_HORAS = {
     linhas: [
@@ -118,16 +148,29 @@ describe("SucessoPorHorario — Parte 2: ordenar e cortar (só exibição)", () 
       el.getAttribute("data-hora"),
     );
 
+  it("controles são o Select padrão da tela (combobox), não <select> nativo", async () => {
+    // Correção visual das 12:14: os <select> nativos esmaecidos foram
+    // trocados pelo Select (Radix) das barras de filtro — este teste
+    // trava o padrão novo para o defeito não voltar.
+    (fetch as any).mockResolvedValue({ ok: true, json: async () => DUAS_HORAS });
+    const { container } = render(<SucessoPorHorario />);
+    await waitFor(() => expect(screen.getByText("09h")).toBeTruthy());
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+    expect(screen.getByRole("combobox", { name: /Ordenar por/ })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /Sucesso mínimo/ })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /Envios mínimos/ })).toBeTruthy();
+  });
+
   it("padrão é a hora do dia; 'Maior sucesso' reordena as linhas", async () => {
     (fetch as any).mockResolvedValue({ ok: true, json: async () => DUAS_HORAS });
     const { container } = render(<SucessoPorHorario />);
     await waitFor(() => expect(screen.getByText("09h")).toBeTruthy());
     expect(horasNaTela(container)).toEqual(["9", "10"]);
-    fireEvent.change(screen.getByLabelText(/Ordenar por/), { target: { value: "sucesso" } });
+    escolherOpcao(combobox(/Ordenar por/), "Maior sucesso");
     expect(horasNaTela(container)).toEqual(["10", "9"]);
-    fireEvent.change(screen.getByLabelText(/Ordenar por/), { target: { value: "enviados" } });
+    escolherOpcao(combobox(/Ordenar por/), "Mais enviados");
     expect(horasNaTela(container)).toEqual(["9", "10"]);
-    fireEvent.change(screen.getByLabelText(/Ordenar por/), { target: { value: "respostas" } });
+    escolherOpcao(combobox(/Ordenar por/), "Mais respostas");
     expect(horasNaTela(container)).toEqual(["10", "9"]);
   });
 
@@ -135,7 +178,7 @@ describe("SucessoPorHorario — Parte 2: ordenar e cortar (só exibição)", () 
     (fetch as any).mockResolvedValue({ ok: true, json: async () => DUAS_HORAS });
     const { container } = render(<SucessoPorHorario />);
     await waitFor(() => expect(screen.getByText("09h")).toBeTruthy());
-    fireEvent.change(screen.getByLabelText(/Sucesso mínimo/), { target: { value: "50" } });
+    escolherOpcao(combobox(/Sucesso mínimo/), "≥ 50%");
     expect(horasNaTela(container)).toEqual(["10"]);
     expect(screen.getByText(/1 hora escondida pelo corte/)).toBeTruthy();
     // a estrela continua na 10h (a hora do critério da lib)
@@ -154,7 +197,7 @@ describe("SucessoPorHorario — Parte 2: ordenar e cortar (só exibição)", () 
     (fetch as any).mockResolvedValue({ ok: true, json: async () => estrelaFraca });
     const { container } = render(<SucessoPorHorario />);
     await waitFor(() => expect(screen.getByText("★ Melhor horário")).toBeTruthy());
-    fireEvent.change(screen.getByLabelText(/Envios mínimos/), { target: { value: "50" } });
+    escolherOpcao(combobox(/Envios mínimos/), "≥ 50");
     expect(horasNaTela(container)).toEqual(["10"]);
     // a 9h (a estrela) foi escondida pelo corte; a 10h NÃO ganha estrela
     expect(screen.queryByText("★ Melhor horário")).toBeNull();
@@ -164,8 +207,8 @@ describe("SucessoPorHorario — Parte 2: ordenar e cortar (só exibição)", () 
     (fetch as any).mockResolvedValue({ ok: true, json: async () => DUAS_HORAS });
     render(<SucessoPorHorario />);
     await waitFor(() => expect(screen.getByText("09h")).toBeTruthy());
-    fireEvent.change(screen.getByLabelText(/Sucesso mínimo/), { target: { value: "70" } });
-    fireEvent.change(screen.getByLabelText(/Envios mínimos/), { target: { value: "50" } });
+    escolherOpcao(combobox(/Sucesso mínimo/), "≥ 70%");
+    escolherOpcao(combobox(/Envios mínimos/), "≥ 50");
     // 10h tem 71% e 157 envios (passa); afrouxar: sucesso 70 mantém 10h.
     // Para esvaziar tudo, sucesso ≥70 + envios ≥50 ainda deixa a 10h —
     // então o vazio vem de sucesso 70 com a base de 1 hora só:
@@ -182,7 +225,7 @@ describe("SucessoPorHorario — Parte 2: ordenar e cortar (só exibição)", () 
     });
     render(<SucessoPorHorario />);
     await waitFor(() => expect(screen.getByText("09h")).toBeTruthy());
-    fireEvent.change(screen.getByLabelText(/Sucesso mínimo/), { target: { value: "70" } });
+    escolherOpcao(combobox(/Sucesso mínimo/), "≥ 70%");
     expect(screen.getByText(/Nenhuma hora passa no corte/)).toBeTruthy();
   });
 });

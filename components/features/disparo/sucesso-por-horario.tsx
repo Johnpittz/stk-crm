@@ -24,6 +24,15 @@
  *   conjunto devolvido pela rota (já recortado pela barra da tela) —
  *   se o corte esconder a hora da estrela, ela some junto, sem mudar
  *   de lugar.
+ *
+ * CORREÇÃO VISUAL (13/12/2026, print das 12:14): os três selects
+ * NATIVOS da Parte 2 estavam "meio invisíveis" em repouso — fundo
+ * white/5 e borda white/10 quase somem no cartão escuro, a lista
+ * aberta era a do sistema operacional (fundo branco destoando do
+ * tema, com área vazia embaixo das opções) e os rótulos viviam em
+ * white/40 a 11px. Trocados pelo Select (Radix) que as barras de
+ * filtro da própria tela usam, com rótulos legíveis — SÓ
+ * apresentação: valores, opções e comportamento idênticos.
  */
 import { useEffect, useRef, useState } from "react";
 import { Clock } from "lucide-react";
@@ -36,6 +45,14 @@ import {
   type ResultadoSucessoHorario,
 } from "@/lib/disparo/sucesso-horario";
 import type { FiltrosDisparos } from "@/lib/disparo/filtros-disparos";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 function formatarBase(iso: string | null): string {
   if (!iso) return "";
@@ -59,8 +76,12 @@ export function querySucessoHorario(filtros?: FiltrosDisparos): string {
   return qs ? `?${qs}` : "";
 }
 
-const selectCls =
-  "h-8 rounded-md bg-white/5 border border-white/10 text-white text-xs px-2 focus:outline-none focus:ring-1 focus:ring-[#3B64CF]";
+// O MESMO padrão visual dos selects da barra de filtros da tela
+// (barra-filtros-visao-geral.tsx): superfície white/5, borda white/10
+// e texto branco — no gatilho Radix, que desenha a própria seta e a
+// lista no tema escuro (o <select> nativo antigo quase sumia em
+// repouso e abria a lista branca do sistema operacional).
+const triggerCls = "bg-white/5 border-white/10 text-white";
 
 export function SucessoPorHorario({ filtros }: { filtros?: FiltrosDisparos }) {
   const [dados, setDados] = useState<ResultadoSucessoHorario | null>(null);
@@ -140,55 +161,58 @@ export function SucessoPorHorario({ filtros }: { filtros?: FiltrosDisparos }) {
               "Melhor horário" não muda com eles). */}
           <div className="flex flex-wrap items-end gap-3 mt-3">
             <div className="space-y-1">
-              <label className="text-[11px] text-white/40 block" htmlFor="sph-ordenar">
-                Ordenar por
-              </label>
-              <select
-                id="sph-ordenar"
+              <Label className="text-xs text-white/60">Ordenar por</Label>
+              <Select
                 value={ordenacao}
-                onChange={(e) => setOrdenacao(e.target.value as OrdenacaoHorario)}
-                className={selectCls}
+                onValueChange={(v) => setOrdenacao(v as OrdenacaoHorario)}
               >
-                <option value="hora">Hora do dia</option>
-                <option value="sucesso">Maior sucesso</option>
-                <option value="enviados">Mais enviados</option>
-                <option value="respostas">Mais respostas</option>
-              </select>
+                <SelectTrigger aria-label="Ordenar por" className={`w-[160px] ${triggerCls}`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="hora">Hora do dia</SelectItem>
+                  <SelectItem value="sucesso">Maior sucesso</SelectItem>
+                  <SelectItem value="enviados">Mais enviados</SelectItem>
+                  <SelectItem value="respostas">Mais respostas</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-white/40 block" htmlFor="sph-sucesso-min">
-                Sucesso mínimo
-              </label>
-              <select
-                id="sph-sucesso-min"
-                value={corte.sucessoMin}
-                onChange={(e) =>
-                  setCorte((c) => ({ ...c, sucessoMin: Number(e.target.value) }))
+              <Label className="text-xs text-white/60">Sucesso mínimo</Label>
+              <Select
+                value={String(corte.sucessoMin)}
+                onValueChange={(v) =>
+                  setCorte((c) => ({ ...c, sucessoMin: Number(v) }))
                 }
-                className={selectCls}
               >
-                <option value={0}>Todos</option>
-                <option value={30}>≥ 30%</option>
-                <option value={50}>≥ 50%</option>
-                <option value={70}>≥ 70%</option>
-              </select>
+                <SelectTrigger aria-label="Sucesso mínimo" className={`w-[120px] ${triggerCls}`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">Todos</SelectItem>
+                  <SelectItem value="30">≥ 30%</SelectItem>
+                  <SelectItem value="50">≥ 50%</SelectItem>
+                  <SelectItem value="70">≥ 70%</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] text-white/40 block" htmlFor="sph-envios-min">
-                Envios mínimos
-              </label>
-              <select
-                id="sph-envios-min"
-                value={corte.enviosMin}
-                onChange={(e) =>
-                  setCorte((c) => ({ ...c, enviosMin: Number(e.target.value) }))
+              <Label className="text-xs text-white/60">Envios mínimos</Label>
+              <Select
+                value={String(corte.enviosMin)}
+                onValueChange={(v) =>
+                  setCorte((c) => ({ ...c, enviosMin: Number(v) }))
                 }
-                className={selectCls}
               >
-                <option value={0}>Todos</option>
-                <option value={10}>≥ 10</option>
-                <option value={50}>≥ 50</option>
-              </select>
+                <SelectTrigger aria-label="Envios mínimos" className={`w-[120px] ${triggerCls}`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">Todos</SelectItem>
+                  <SelectItem value="10">≥ 10</SelectItem>
+                  <SelectItem value="50">≥ 50</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             {escondidas > 0 && (
               <p className="text-[11px] text-white/40 pb-1.5">
