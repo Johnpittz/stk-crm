@@ -172,6 +172,39 @@ describe("/clientes/[clienteId] — abas", () => {
     expect(screen.getByText(/nenhum atendimento/i)).toBeTruthy();
   });
 
+  it("aba Atendimentos também acha o fio pelo TELEFONE, sem vínculo de cadastro (Fase 1)", async () => {
+    // FICHA tem telefone (11) 3000-0000 → 551130000000. O atendimento
+    // abaixo nasceu pelo telefone (disparo/webhook), gravado sem o DDI
+    // e SEM cliente_id — a aba antiga (só cliente_id) não o via.
+    cenario.tabelas.atendimentos = [
+      {
+        id: "at-tel", cliente_id: null, telefone_cliente: "1130000000",
+        nome_cliente: "Maria", canal: "whatsapp", status: "aberto",
+        instancia: "STK-1", created_at: "2026-12-10",
+        ultima_mensagem: "Olá Maria, temos 30% de desconto",
+        ultima_mensagem_data: "2026-12-12T10:00:00Z",
+      },
+      {
+        // telefone de OUTRA pessoa: não pode vazar para esta ficha
+        id: "at-outro", cliente_id: null, telefone_cliente: "5562988887777",
+        nome_cliente: "Estranho", canal: "whatsapp", status: "aberto",
+        instancia: "STK-2", created_at: "2026-12-10",
+        ultima_mensagem: "conversa alheia",
+        ultima_mensagem_data: "2026-12-12T11:00:00Z",
+      },
+    ];
+    render(<ClienteDetalhePage />);
+    await aguardarFicha();
+    await irParaAba(/^Atendimentos$/i);
+
+    await waitFor(() =>
+      expect(screen.getByText(/Olá Maria, temos 30% de desconto/i)).toBeTruthy()
+    );
+    expect(screen.getByText("STK-1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Conversa/i })).toBeTruthy();
+    expect(screen.queryByText(/conversa alheia/i)).toBeNull();
+  });
+
   it("aba GD busca oportunidades e propostas AXS", async () => {
     render(<ClienteDetalhePage />);
     await aguardarFicha();

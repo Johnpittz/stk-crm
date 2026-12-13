@@ -630,6 +630,247 @@ def resolver_nome(telefone: str) -> str:
 
 
 
+# ─── ATENDIMENTO AUTOMÁTICO — FASE 1 (12/12) ─────────────────────────
+# Desenho: goals/stk-crm/files/atendimento-automatico-desenho.md
+# Decisões do João (12/12): o atendimento nasce SÓ no envio com sucesso
+# (todos os passos ok); a conversa é da PESSOA — find-or-create pelo
+# telefone normalizado + sessão (as tabelas já guardam um fio por
+# telefone+sessão e a ficha junta os fios na leitura); disparo no MESMO
+# fio de quem já conversa, com selo da campanha (origem + campaign_id);
+# mídia só por REFERÊNCIA; sessões participantes abaixo (SALAO_1 fora —
+# é o número do salão e nem webhook tem).
+
+SESSOES_ATENDIMENTO = {"STK-1", "STK-2", "STK-3", "STK-ADM"}
+
+
+def telefone_atendimento(telefone: str) -> str:
+    """Normalização da identidade do atendimento — MESMA regra de
+    lib/telefone.ts (telefoneInternacional): até 11 dígitos = nacional
+    (DDD+número) → prefixa 55; 12+ = já internacional, mantém.
+
+    (formatar_chat_id usa outra regra — startsWith('55') — e serve ao
+    ENVIO; aqui vale a regra do webhook/atendimentos, senão o disparo
+    criaria um fio gêmeo para o mesmo número.)
+    """
+    d = normalizar_digits(telefone)
+    if not d:
+        return ""
+    return "55" + d if len(d) <= 11 else d
+
+
+def _telefones_casam(a: str, b: str) -> bool:
+    """Casamento telefone × telefone da regra do webhook
+    (buscarClientePorTelefone, bug da Michele de 12/11): exato, ou
+    sufixo com >= 10 dígitos — trecho menor que isso casa com estranhos
+    e vincula a conversa ao cliente errado."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return len(a) >= 10 and len(b) >= 10 and (a.endswith(b) or b.endswith(a))
+
+
+def _buscar_cliente_atendimento(telefone_norm: str, rest=None):
+    """Cliente cadastrado dono do telefone, para o atendimento já nascer
+    vinculado (como o webhook faz). Devolve a linha de `clientes` ou None."""
+    rest = rest or supabase_rest
+    prefixo = telefone_norm[:6]
+    if len(prefixo) < 6:
+        return None
+    candidatos = []
+    for campo in ("telefone", "celular"):
+        status, data = rest(
+            "GET", "clientes",
+            f"?{campo}=ilike.*{prefixo}*"
+            "&select=id,vendedor_responsavel_id,nome_razao_social,telefone,celular"
+            "&limit=50")
+        if status == 200 and isinstance(data, list):
+            candidatos.extend(data)
+    for c in candidatos:
+        for campo in ("telefone", "celular"):
+            if _telefones_casam(telefone_norm,
+                                 normalizar_digits(str(c.get(campo) or ""))):
+                return c
+    return None
+
+
+def _buscar_atendimento_aberto(telefone_norm: str, session: str, rest=None):
+    """Find do webhook (buscarAtendimentoAberto): atendimento ABERTO do
+    telefone NA SESSÃO do disparo; fallback pelos últimos 8 dígitos
+    entre os abertos da mesma sessão."""
+    rest = rest or supabase_rest
+    sessao_q = urllib.parse.quote(str(session))
+    status, data = rest(
+        "GET", "atendimentos",
+        f"?telefone_cliente=eq.{telefone_norm}&status=eq.aberto"
+        f"&instancia=eq.{sessao_q}"
+        "&select=id,nome_cliente,cliente_id,vendedor_id,instancia&limit=1")
+    if status == 200 and isinstance(data, list) and data:
+        return data[0]
+    ultimos8 = telefone_norm[-8:]
+    if len(ultimos8) < 8:
+        return None
+    status, data = rest(
+        "GET", "atendimentos",
+        f"?status=eq.aberto&instancia=eq.{sessao_q}"
+        "&select=id,nome_cliente,cliente_id,vendedor_id,instancia,telefone_cliente"
+        "&order=ultima_mensagem_data.desc&limit=50")
+    if status == 200 and isinstance(data, list):
+        for a in data:
+            tel_banco = normalizar_digits(str(a.get("telefone_cliente") or ""))
+            if tel_banco[-8:] == ultimos8:
+                return a
+    return None
+
+
+def _criar_atendimento(telefone_norm: str, session: str, nome: str,
+                       cliente, assunto: str, rest=None):
+    """Create espelhando o bloco NOVO ATENDIMENTO do webhook (sem a
+    automação): nasce pelo telefone; cliente/vendedor entram quando o
+    cadastro casa — sem cadastro, vendedor fica nulo e o webhook
+    completa na primeira resposta (é o comportamento de hoje)."""
+    rest = rest or supabase_rest
+    row = {
+        "cliente_id": (cliente or {}).get("id"),
+        "vendedor_id": (cliente or {}).get("vendedor_responsavel_id"),
+        "canal": "whatsapp",
+        "telefone_cliente": telefone_norm,
+        "nome_cliente": nome or (cliente or {}).get("nome_razao_social") or "",
+        "status": "aberto",
+        "prioridade": "normal" if cliente else "alta",
+        "assunto": (assunto or "")[:100],
+        "ultima_mensagem": assunto or "",
+        "ultima_mensagem_data": datetime.now(timezone.utc).isoformat(),
+        "ultima_mensagem_remetente": "vendedor",
+        "nao_lido": False,
+        "instancia": session,
+    }
+    status, data = rest("POST", "atendimentos", "", row)
+    if status in (200, 201) and isinstance(data, list) and data:
+        return data[0]
+    return None
+
+
+def registrar_atendimento_disparo(campaign: dict, session: str, telefone: str,
+                                  nome: str, enviados: list, rest=None) -> bool:
+    """FASE 1 — grava os passos ENVIADOS de um contato (todos ok) no
+    atendimento daquele telefone, com o selo da campanha.
+
+    `enviados`: [{tipo: 'text'|'image'|'audio'|'video', texto (só text),
+    url/filename (só mídia), waha_message_id}] — na ordem do fluxo.
+
+    A costura com o resto do sistema é o whatsapp_message_id: é o MESMO
+    id que vai para disparo_logs, então o message.ack do webhook atualiza
+    o entregue/lido desta linha da conversa, a resposta do cliente cai
+    no mesmo fio (webhook) e o eco do envio é deduplicado por id.
+
+    Devolve True se gravou (ou se já estava tudo gravado), False quando
+    pulou/falhou. NUNCA levanta exceção: atendimento é memória — erro
+    aqui é logado e o disparo segue, sem atraso.
+    """
+    rest = rest or supabase_rest
+    try:
+        # Decisão 5 do João: só as sessões comerciais com webhook.
+        if session not in SESSOES_ATENDIMENTO:
+            return False
+        if not enviados:
+            return False
+        tel = telefone_atendimento(telefone)
+        if len(tel) < 10:
+            return False
+
+        atendimento = _buscar_atendimento_aberto(tel, session, rest=rest)
+        if atendimento is None:
+            cliente = _buscar_cliente_atendimento(tel, rest=rest)
+            primeiro_texto = next(
+                (e.get("texto") for e in enviados
+                 if e.get("tipo") == "text" and e.get("texto")), "")
+            assunto = primeiro_texto or f"[{enviados[0].get('tipo')}]"
+            atendimento = _criar_atendimento(tel, session, nome, cliente,
+                                             assunto, rest=rest)
+            if atendimento is None:
+                print(f"[Worker] ATENDIMENTO: não consegui criar o "
+                      f"atendimento de {tel} (campanha {campaign.get('id')})",
+                      file=sys.stderr)
+                return False
+        atendimento_id = atendimento["id"]
+
+        # Dedup (a mesma trava do webhook, do outro lado): retomada da
+        # campanha ou eco já gravado não duplicam a conversa.
+        ids = [e.get("waha_message_id") for e in enviados
+               if e.get("waha_message_id")]
+        ja_gravados = set()
+        if ids:
+            status, data = rest(
+                "GET", "atendimento_mensagens",
+                f"?atendimento_id=eq.{atendimento_id}"
+                "&whatsapp_message_id=not.is.null"
+                "&select=whatsapp_message_id&limit=500")
+            if status == 200 and isinstance(data, list):
+                ja_gravados = {d.get("whatsapp_message_id") for d in data}
+
+        rows = []
+        for e in enviados:
+            mid = e.get("waha_message_id")
+            if mid and mid in ja_gravados:
+                continue
+            if e.get("tipo") == "text":
+                conteudo = e.get("texto") or ""
+                media_url = media_type = file_name = None
+            else:
+                # Convenção do webhook (montarConteudo): mídia sem
+                # legenda vira o placeholder [image]/[audio]/[video].
+                conteudo = f"[{e.get('tipo')}]"
+                # Decisão 4 do João: mídia por REFERÊNCIA — a URL que o
+                # disparo já usa no Storage. NUNCA o arquivo/base64.
+                media_url = e.get("url")
+                media_type = e.get("tipo")
+                file_name = e.get("filename")
+            rows.append({
+                "atendimento_id": atendimento_id,
+                "remetente": "vendedor",
+                "conteudo": conteudo,
+                "enviada_por": None,
+                "media_url": media_url,
+                "media_type": media_type,
+                "media_key": None,  # WAHA entrega mídia pronta (webhook idem)
+                "file_name": file_name,
+                "whatsapp_message_id": mid,
+                # Selo da campanha (migration 113): origem + campaign_id
+                # preservam a informação de origem/sessão — uma futura
+                # separação de fios por assunto lê daqui, sem reconstruir.
+                "origem": "disparo",
+                "campaign_id": campaign.get("id"),
+            })
+        if not rows:
+            return True
+
+        status, _resp = rest("POST", "atendimento_mensagens", "", rows)
+        if status in (200, 201):
+            return True
+        # Pré-migration 113 (origem/campaign_id ainda não existem no
+        # banco): regrava SEM as colunas novas — mesmo espírito
+        # best-effort do waha_message_id em registrar_log. A conversa
+        # nasce mesmo assim; só o selo espera a migration.
+        rows_legado = [
+            {k: v for k, v in r.items() if k not in ("origem", "campaign_id")}
+            for r in rows
+        ]
+        status, _resp = rest("POST", "atendimento_mensagens", "", rows_legado)
+        if status in (200, 201):
+            print("[Worker] ATENDIMENTO: mensagens gravadas sem "
+                  "origem/campaign_id (migration 113 pendente)",
+                  file=sys.stderr)
+            return True
+        print(f"[Worker] ATENDIMENTO: POST atendimento_mensagens -> "
+              f"{status} (campanha {campaign.get('id')})", file=sys.stderr)
+        return False
+    except Exception as e:  # best-effort absoluto: nunca derruba o disparo
+        print(f"[Worker] ATENDIMENTO: erro ao gravar (disparo segue): {e}",
+              file=sys.stderr)
+        return False
+
+
 # ─── AGENDAMENTO FASE 2 (09/12) — ritmo diário ───────────────────────
 # A UI grava `por_dia` (migration 111) quando o João escolhe "Enviar
 # aos poucos" no Novo Disparo. Campanha COM por_dia troca o
@@ -975,6 +1216,7 @@ def processar_campanha(campaign: dict) -> None:
         chat_id = chat_resolvido
         ok_all = True
         sessao_caiu = False
+        enviados = []  # ATENDIMENTO FASE 1: passos ok deste contato
         for passo in passos:
             endpoint, payload = passo_payload(passo, chat_id, session, nome, telefone)
             chat_anterior = chat_id
@@ -989,8 +1231,20 @@ def processar_campanha(campaign: dict) -> None:
             if not ok:
                 ok_all = False
                 detail = str(body)[:500]
+            mid = extrair_message_id(body) if ok else None
             registrar_log(cid, telefone, passo.get("index", 0), passo["type"], ok, detail,
-                          waha_message_id=extrair_message_id(body) if ok else None)
+                          waha_message_id=mid)
+            if ok:
+                # Guarda o passo como ele SAIU (texto já com as variáveis
+                # substituídas; mídia pela URL de referência) para a
+                # conversa do atendimento, se o contato fechar todo ok.
+                registro = {"tipo": passo["type"], "waha_message_id": mid}
+                if passo["type"] == "text":
+                    registro["texto"] = payload.get("text") or ""
+                else:
+                    registro["url"] = passo.get("url")
+                    registro["filename"] = passo.get("filename")
+                enviados.append(registro)
             if not ok:
                 print(f"[Worker] ERRO {endpoint} {chat_id}: {body}", file=sys.stderr)
                 sessao_caiu = sessao_morta(body)
@@ -1008,6 +1262,20 @@ def processar_campanha(campaign: dict) -> None:
         else:
             failed += 1
         atualizar_contadores(cid, sent, failed)
+
+        # ATENDIMENTO AUTOMÁTICO — FASE 1 (12/12): contato todo ok vira
+        # conversa no atendimento do telefone (find-or-create + passos
+        # com selo da campanha). Best-effort absoluto: a função nunca
+        # levanta e este try é a segunda trava — falha ao gravar NÃO
+        # derruba nem atrasa o disparo, só fica registrada no log.
+        if ok_all:
+            try:
+                registrar_atendimento_disparo(campaign, session, telefone,
+                                              nome, enviados)
+            except Exception as e:
+                print(f"[Worker] ATENDIMENTO: erro inesperado (disparo "
+                      f"segue): {e}", file=sys.stderr)
+
         print(f"[Worker] {idx + 1}/{len(numbers)} {telefone} -> {'ok' if ok_all else 'falhou'}")
 
         # ── Sessão caiu no meio: para TUDO e avisa na hora ─────────────

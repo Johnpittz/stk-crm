@@ -1296,3 +1296,301 @@ class TestJanelaEnvio(unittest.TestCase):
         self.assertEqual(len(tentativas), 2)
         status_marcados = [k.get("status") for _a, k in contadores]
         self.assertIn("completed", status_marcados)
+
+
+# ─── ATENDIMENTO AUTOMÁTICO — FASE 1 (12/12) ─────────────────────────
+
+class _RestFalsoAtendimento:
+    """REST falso com estado, só para as tabelas do atendimento.
+
+    Interpreta as queries que registrar_atendimento_disparo emite:
+    find exato por telefone_cliente=eq., fallback por status/instancia,
+    clientes por ilike (o casamento fino é em Python, no worker),
+    mensagens por atendimento_id e os POSTs de criação.
+    """
+
+    def __init__(self):
+        self.atendimentos = []
+        self.mensagens = []
+        self.clientes = []
+        self.posts = []  # (tabela, payload) — para asserções
+        self.sem_migration_113 = False
+        self.explodir = False
+        self._seq = 0
+
+    def _novo_id(self, prefixo):
+        self._seq += 1
+        return f"{prefixo}-{self._seq}"
+
+    @staticmethod
+    def _eq(query, campo):
+        for parte in query.lstrip("?").split("&"):
+            if parte.startswith(f"{campo}=eq."):
+                import urllib.parse as up
+                return up.unquote(parte[len(campo) + 4:])
+        return None
+
+    def __call__(self, method, table, query="", payload=None):
+        if self.explodir:
+            raise RuntimeError("rede caiu de mentira")
+        if method == "GET" and table == "atendimentos":
+            tel = self._eq(query, "telefone_cliente")
+            inst = self._eq(query, "instancia")
+            rows = [a for a in self.atendimentos if a.get("status") == "aberto"]
+            if tel is not None:
+                rows = [a for a in rows if a.get("telefone_cliente") == tel]
+            if inst is not None:
+                rows = [a for a in rows if a.get("instancia") == inst]
+            return 200, rows
+        if method == "GET" and table == "clientes":
+            return 200, list(self.clientes)
+        if method == "GET" and table == "atendimento_mensagens":
+            aid = self._eq(query, "atendimento_id")
+            return 200, [m for m in self.mensagens
+                         if m.get("atendimento_id") == aid]
+        if method == "POST" and table == "atendimentos":
+            row = dict(payload)
+            row["id"] = self._novo_id("atd")
+            self.atendimentos.append(row)
+            self.posts.append((table, payload))
+            return 201, [row]
+        if method == "POST" and table == "atendimento_mensagens":
+            rows = payload if isinstance(payload, list) else [payload]
+            if self.sem_migration_113 and any("origem" in r for r in rows):
+                return 400, {"message": "column origem does not exist"}
+            gravadas = []
+            for r in rows:
+                row = dict(r)
+                row["id"] = self._novo_id("msg")
+                self.mensagens.append(row)
+                gravadas.append(row)
+            self.posts.append((table, payload))
+            return 201, gravadas
+        return 200, []
+
+
+def _enviados_exemplo():
+    return [
+        {"tipo": "text", "texto": "Olá Maria, tudo bem?",
+         "waha_message_id": "mid-texto"},
+        {"tipo": "image", "url": "https://storage.exemplo/foto.jpg",
+         "filename": "foto.jpg", "waha_message_id": "mid-img"},
+        {"tipo": "audio", "url": "https://storage.exemplo/audio.mp3",
+         "filename": "audio.mp3", "waha_message_id": "mid-aud"},
+        {"tipo": "video", "url": "https://storage.exemplo/video.mp4",
+         "filename": "video.mp4", "waha_message_id": "mid-vid"},
+    ]
+
+
+class TestAtendimentoAutomaticoFase1(unittest.TestCase):
+    """Desenho do Atendimento automático, decisões do João de 12/12:
+    nasce SÓ no sucesso; fio por telefone+sessão; selo da campanha;
+    mídia por referência; sessões STK-1/2/3/ADM; erro não derruba."""
+
+    CAMPANHA = {"id": "camp-1", "name": "GD teste"}
+
+    def test_normalizacao_telefone_regra_do_comprimento(self):
+        # lib/telefone.ts (telefoneInternacional): <=11 prefixa 55; 12+ mantém
+        self.assertEqual(w.telefone_atendimento("62999990000"), "5562999990000")
+        self.assertEqual(w.telefone_atendimento("5562999990000"), "5562999990000")
+        self.assertEqual(w.telefone_atendimento("(62) 99999-0000"), "5562999990000")
+        # DDD 55 (Santa Maria): 10 dígitos = nacional → ganha o DDI
+        self.assertEqual(w.telefone_atendimento("5599998888"), "555599998888")
+        self.assertEqual(w.telefone_atendimento(""), "")
+
+    def test_sucesso_cria_atendimento_e_mensagens_com_selo(self):
+        rest = _RestFalsoAtendimento()
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo(), rest=rest)
+        self.assertTrue(ok)
+        # atendimento nasceu pelo telefone NORMALIZADO, na sessão do disparo
+        self.assertEqual(len(rest.atendimentos), 1)
+        atd = rest.atendimentos[0]
+        self.assertEqual(atd["telefone_cliente"], "5562999990000")
+        self.assertEqual(atd["instancia"], "STK-1")
+        self.assertEqual(atd["status"], "aberto")
+        self.assertEqual(atd["canal"], "whatsapp")
+        # 4 passos viraram 4 mensagens, na ordem, com o selo da campanha
+        self.assertEqual(len(rest.mensagens), 4)
+        texto, imagem, audio, video = rest.mensagens
+        for m in rest.mensagens:
+            self.assertEqual(m["remetente"], "vendedor")
+            self.assertEqual(m["origem"], "disparo")
+            self.assertEqual(m["campaign_id"], "camp-1")
+            self.assertEqual(m["atendimento_id"], atd["id"])
+        self.assertEqual(texto["conteudo"], "Olá Maria, tudo bem?")
+        self.assertEqual(texto["whatsapp_message_id"], "mid-texto")
+        self.assertIsNone(texto["media_url"])
+        # mídia: placeholder de conteúdo + REFERÊNCIA (url), nunca cópia
+        self.assertEqual(imagem["conteudo"], "[image]")
+        self.assertEqual(imagem["media_type"], "image")
+        self.assertEqual(imagem["media_url"], "https://storage.exemplo/foto.jpg")
+        self.assertEqual(audio["media_type"], "audio")
+        self.assertEqual(audio["media_url"], "https://storage.exemplo/audio.mp3")
+        self.assertEqual(video["media_type"], "video")
+        self.assertEqual(video["media_url"], "https://storage.exemplo/video.mp4")
+        # nenhum passo carrega base64/arquivo embutido nas mensagens
+        for _tabela, payload in rest.posts:
+            self.assertNotIn("base64", str(payload))
+            self.assertNotIn("data:", str(payload))
+
+    def test_reusa_atendimento_aberto_existente(self):
+        rest = _RestFalsoAtendimento()
+        rest.atendimentos.append({
+            "id": "atd-existente", "telefone_cliente": "5562999990000",
+            "instancia": "STK-1", "status": "aberto",
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "(62) 99999-0000", "Maria",
+            _enviados_exemplo()[:1], rest=rest)
+        self.assertTrue(ok)
+        # find-or-create: NÃO criou outro atendimento
+        self.assertEqual(len(rest.atendimentos), 1)
+        self.assertEqual(rest.mensagens[0]["atendimento_id"], "atd-existente")
+
+    def test_fallback_ultimos_8_digitos(self):
+        # fio gravado sem o 55 (formato antigo) é achado pelo sufixo
+        rest = _RestFalsoAtendimento()
+        rest.atendimentos.append({
+            "id": "atd-antigo", "telefone_cliente": "62999990000",
+            "instancia": "STK-2", "status": "aberto",
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-2", "5562999990000", "",
+            _enviados_exemplo()[:1], rest=rest)
+        self.assertTrue(ok)
+        self.assertEqual(len(rest.atendimentos), 1)
+        self.assertEqual(rest.mensagens[0]["atendimento_id"], "atd-antigo")
+
+    def test_vincula_cliente_e_vendedor_ao_nascer(self):
+        rest = _RestFalsoAtendimento()
+        rest.clientes.append({
+            "id": "cli-1", "vendedor_responsavel_id": "vend-9",
+            "nome_razao_social": "Maria Silva",
+            "telefone": "(62) 99999-0000", "celular": None,
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "5562999990000", "",
+            _enviados_exemplo()[:1], rest=rest)
+        self.assertTrue(ok)
+        atd = rest.atendimentos[0]
+        self.assertEqual(atd["cliente_id"], "cli-1")
+        self.assertEqual(atd["vendedor_id"], "vend-9")
+        self.assertEqual(atd["nome_cliente"], "Maria Silva")
+        self.assertEqual(atd["prioridade"], "normal")
+
+    def test_sessao_fora_da_lista_nao_gera(self):
+        rest = _RestFalsoAtendimento()
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "SALAO_1", "62999990000", "Maria",
+            _enviados_exemplo(), rest=rest)
+        self.assertFalse(ok)
+        self.assertEqual(rest.atendimentos, [])
+        self.assertEqual(rest.mensagens, [])
+
+    def test_dedup_nao_duplica_mensagem_ja_gravada(self):
+        rest = _RestFalsoAtendimento()
+        rest.atendimentos.append({
+            "id": "atd-1", "telefone_cliente": "5562999990000",
+            "instancia": "STK-1", "status": "aberto",
+        })
+        # o eco do webhook já gravou o passo de texto com o mesmo id
+        rest.mensagens.append({
+            "id": "msg-eco", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-texto", "conteudo": "Olá Maria, tudo bem?",
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:2], rest=rest)
+        self.assertTrue(ok)
+        ids = [m["whatsapp_message_id"] for m in rest.mensagens]
+        self.assertEqual(ids.count("mid-texto"), 1)
+        self.assertIn("mid-img", ids)
+
+    def test_sem_migration_113_regrava_sem_as_colunas_novas(self):
+        rest = _RestFalsoAtendimento()
+        rest.sem_migration_113 = True
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:1], rest=rest)
+        self.assertTrue(ok)
+        self.assertEqual(len(rest.mensagens), 1)
+        self.assertNotIn("origem", rest.mensagens[0])
+        self.assertNotIn("campaign_id", rest.mensagens[0])
+
+    def test_erro_de_rede_nao_levanta(self):
+        rest = _RestFalsoAtendimento()
+        rest.explodir = True
+        # não pode levantar: devolve False e o disparo segue
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo(), rest=rest)
+        self.assertFalse(ok)
+
+    def test_passo_de_midia_sem_url_grava_sem_referencia(self):
+        # passo legado em base64: não há URL no Storage para referenciar
+        rest = _RestFalsoAtendimento()
+        enviados = [{"tipo": "image", "url": None, "filename": "imagem.jpg",
+                     "waha_message_id": "mid-legado"}]
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "", enviados, rest=rest)
+        self.assertTrue(ok)
+        self.assertIsNone(rest.mensagens[0]["media_url"])
+        self.assertEqual(rest.mensagens[0]["media_type"], "image")
+
+
+class TestProcessarCampanhaAtendimentoFase1(unittest.TestCase):
+    """O nascimento é SÓ no sucesso — e erro na gravação não derruba o envio."""
+
+    def _campanha(self):
+        return {
+            "id": "c-atd", "name": "Teste", "instancia": "STK-1",
+            "numbers": ["62999990000", "62999990001"],
+            "fluxo_mensagens": [{"type": "text", "content": "Oi {{nome}}"}],
+            "sent": 0, "failed": 0, "intervalo": 1, "intervalo_passos": 1,
+        }
+
+    def _rodar(self, passo_side_effect, registrar):
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "resolver_contato",
+                               side_effect=lambda chat, sess: (chat, True)), \
+             mock.patch.object(w, "resolver_nome", return_value="Maria"), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores") as contadores, \
+             mock.patch.object(w, "enviar_passo", side_effect=passo_side_effect), \
+             mock.patch.object(w, "registrar_atendimento_disparo",
+                               side_effect=registrar) as reg:
+            w.processar_campanha(self._campanha())
+        return reg, contadores
+
+    def test_so_o_contato_ok_vira_atendimento(self):
+        def fake_passo(endpoint, payload, chat_id):
+            if chat_id.startswith("5562999990000"):
+                return 200, {"id": "m-ok"}, chat_id
+            return 500, {"error": "boom"}, chat_id
+
+        gravados = []
+        reg, contadores = self._rodar(
+            fake_passo, lambda *a, **k: gravados.append(a) or True)
+
+        self.assertEqual(len(gravados), 1, "só o contato com sucesso grava")
+        _camp, _sess, telefone, _nome, enviados = gravados[0]
+        self.assertEqual(telefone, "62999990000")
+        self.assertEqual(enviados[0]["texto"], "Oi Maria")
+        self.assertEqual(enviados[0]["waha_message_id"], "m-ok")
+        # o fechamento da campanha contou 1 ok e 1 falha normalmente
+        self.assertEqual(contadores.call_args[0][1:], (1, 1))
+
+    def test_erro_na_gravacao_nao_derruba_o_envio(self):
+        def fake_passo(endpoint, payload, chat_id):
+            return 200, {"id": "m-ok"}, chat_id
+
+        def registrar_quebrado(*a, **k):
+            raise RuntimeError("banco fora do ar")
+
+        _reg, contadores = self._rodar(fake_passo, registrar_quebrado)
+        # mesmo com a gravação explodindo, os dois contatos contam como ok
+        self.assertEqual(contadores.call_args[0][1:], (2, 0))

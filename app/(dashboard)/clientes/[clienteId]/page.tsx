@@ -5,6 +5,12 @@ import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import { normalizarCliente } from "@/lib/clientes/normalizar";
+import {
+  telefonesDoCliente,
+  atendimentoDoCliente,
+  mesclarAtendimentos,
+} from "@/lib/clientes/atendimentos-cliente";
+import { ConversaAtendimento } from "@/components/features/clientes/conversa-atendimento";
 import { BotaoProposta } from "@/components/features/propostas/botao-proposta";
 import {
   ArrowLeft,
@@ -20,6 +26,7 @@ import {
   Plus,
   FileText,
   MessageSquare,
+  MessageCircle,
   Headphones,
   Store,
   BarChart3,
@@ -174,6 +181,11 @@ interface Atendimento {
   canal: string | null;
   status: string | null;
   created_at: string;
+  // ATENDIMENTO AUTOMÁTICO FASE 1 (12/12): sessão do fio e prévia da
+  // última mensagem, para a aba ordenar/mostrar a conversa de verdade.
+  instancia?: string | null;
+  ultima_mensagem?: string | null;
+  ultima_mensagem_data?: string | null;
 }
 
 type TabId =
@@ -416,12 +428,44 @@ export default function ClienteDetalhePage() {
           break;
         }
         case "atendimentos": {
-          const { data } = await supabase
+          const { data: porCadastro } = await supabase
             .from("atendimentos")
             .select("*")
             .eq("cliente_id", clienteId)
             .order("created_at", { ascending: false });
-          if (data) setAtendimentos(data);
+          // ATENDIMENTO AUTOMÁTICO — FASE 1 (12/12): a conversa é da
+          // PESSOA, não do cadastro. O webhook e o worker de disparo
+          // nascem atendimentos pelo TELEFONE (o vínculo cliente_id
+          // cobre uma minoria), então a ficha busca TAMBÉM pelos
+          // telefones do cliente: busca ampla pelos últimos 8 dígitos
+          // e o filtro fino (exato ou sufixo >= 10, regra do webhook)
+          // acontece aqui — sem isso a aba mentia "vazio" havendo
+          // conversa daquele número.
+          const telefones = telefonesDoCliente({
+            telefone: cliente?.telefone,
+            celular: cliente?.celular,
+          });
+          let porTelefone: Atendimento[] = [];
+          if (telefones.length > 0) {
+            const condicoes = telefones
+              .map((t) => `telefone_cliente.ilike.%${t.slice(-8)}%`)
+              .join(",");
+            const { data } = await supabase
+              .from("atendimentos")
+              .select("*")
+              .or(condicoes)
+              .order("ultima_mensagem_data", { ascending: false })
+              .limit(50);
+            porTelefone = ((data as Atendimento[]) || []).filter((a) =>
+              atendimentoDoCliente(a, clienteId, telefones)
+            );
+          }
+          setAtendimentos(
+            mesclarAtendimentos(
+              (porCadastro as Atendimento[]) || [],
+              porTelefone
+            )
+          );
           break;
         }
         case "oportunidades": {
@@ -460,7 +504,8 @@ export default function ClienteDetalhePage() {
     } finally {
       setTabLoading(false);
     }
-  }, [supabase, clienteId]);
+    // `cliente` entra nas deps pela aba Atendimentos (busca por telefone).
+  }, [supabase, clienteId, cliente]);
 
   useEffect(() => {
     if (!loading && cliente) {
@@ -1177,6 +1222,10 @@ function TabReciee({
 // ─── Tab: ATENDIMENTOS ───
 
 function TabAtendimentos({ atendimentos }: { atendimentos: Atendimento[] }) {
+  // FASE 1 (12/12): o cartão deixou de ser morto — expandir mostra a
+  // CONVERSA daquele fio (mensagens em ordem, mídia e o selo da
+  // campanha nas vindas de disparo), sem sair da ficha.
+  const [abertoId, setAbertoId] = useState<string | null>(null);
   return (
     <div className="space-y-3">
       <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -1195,6 +1244,7 @@ function TabAtendimentos({ atendimentos }: { atendimentos: Atendimento[] }) {
         <div className="space-y-2">
           {atendimentos.map((a) => {
             const CanalIcon = getCanalIcon(a.canal);
+            const aberto = abertoId === a.id;
             return (
               <div
                 key={a.id}
@@ -1231,13 +1281,40 @@ function TabAtendimentos({ atendimentos }: { atendimentos: Atendimento[] }) {
                           {a.telefone_cliente}
                         </span>
                       )}
+                      {a.instancia && (
+                        <span className="flex items-center gap-1">
+                          <MessageCircle className="h-3 w-3" />
+                          {a.instancia}
+                        </span>
+                      )}
                       <span className="flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
                         {formatDate(a.created_at)}
                       </span>
                     </div>
+                    {a.ultima_mensagem && (
+                      <p className="mt-1 text-xs text-white/50 truncate">
+                        {a.ultima_mensagem}
+                      </p>
+                    )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setAbertoId(aberto ? null : a.id)}
+                    className="shrink-0 inline-flex items-center gap-1 text-xs text-[#8fb0ff] hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg px-2.5 py-1.5 transition-colors"
+                    aria-expanded={aberto}
+                  >
+                    {aberto ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                    Conversa
+                  </button>
                 </div>
+                {aberto && (
+                  <ConversaAtendimento atendimentoId={a.id} instancia={a.instancia} />
+                )}
               </div>
             );
           })}
