@@ -1,12 +1,18 @@
 "use client";
 
 /**
- * Painel lateral do atendimento — ATENDIMENTO AUTOMÁTICO, Fase 2 (13/12).
+ * Painel do atendimento — ATENDIMENTO AUTOMÁTICO, Fase 2 (13/12) com o
+ * AJUSTE DE FORMATO do mesmo dia (feedback do João com print).
  *
  * É o formato que o João desenhou em 12/12 ("mais ou menos como
- * funciona aqui o Muse"): clicar num atendimento da ficha abre uma
- * GAVETA pela direita, SOBRE a ficha — a ficha continua montada atrás,
- * nada de trocar de tela/rota. Dentro, duas colunas:
+ * funciona aqui o Muse"): clicar num atendimento da ficha abre o
+ * atendimento AO LADO dela — a tela se DIVIDE. A ficha ENCOLHE e
+ * continua visível e utilizável à esquerda; o painel é um <aside>
+ * ACOPLADO ao layout (sticky, altura da viewport, rolagem própria),
+ * SEM fundo escuro, SEM sobreposição e SEM travar a rolagem do corpo.
+ * Fechar devolve a ficha à largura total, no mesmo estado.
+ *
+ * Dentro do painel, duas colunas quando há largura de sobra (2xl):
  *
  *   CENTRO  — a conversa (ConversaAtendimento da Fase 1: bolhas, mídia
  *             por referência, checks e o selo da campanha), só leitura;
@@ -15,9 +21,10 @@
  *             telefone já recebeu — tudo derivado do que a ficha já
  *             carrega e das mensagens do próprio fio.
  *
- * Responder continua no inbox do menu Atendimento (onde mora o envio).
- * Em tela estreita o painel ocupa a tela toda e o contexto vai para
- * BAIXO da conversa. Fecha pelo X, pelo fundo (clique fora) ou Esc.
+ * Em telas médias o contexto empilha ABAIXO da conversa, dentro do
+ * painel (a conversa nunca fica ilegível). Em tela estreita não há o
+ * que dividir: o painel ocupa a tela toda (fixed). Responder continua
+ * no inbox do menu Atendimento (onde mora o envio). Fecha pelo X ou Esc.
  */
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -117,16 +124,15 @@ export function PainelAtendimento({
   // conversa carrega (null = ainda carregando).
   const [disparos, setDisparos] = useState<DisparoRecebido[] | null>(null);
 
+  // Esc fecha. Sem trava de rolagem do corpo: o painel é parte do
+  // layout (acoplado), não uma camada modal sobre a página.
   useEffect(() => {
     const aoTeclar = (e: KeyboardEvent) => {
       if (e.key === "Escape") onFechar();
     };
     document.addEventListener("keydown", aoTeclar);
-    const overflowAnterior = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     return () => {
       document.removeEventListener("keydown", aoTeclar);
-      document.body.style.overflow = overflowAnterior;
     };
   }, [onFechar]);
 
@@ -144,20 +150,11 @@ export function PainelAtendimento({
     axsPropostas.length === 0;
 
   return (
-    <div
-      className="fixed inset-0 z-50"
-      role="dialog"
-      aria-modal="true"
+    <aside
       aria-label="Painel do atendimento"
       data-testid="painel-atendimento"
+      className="fixed inset-0 z-50 flex flex-col bg-[#0c1322] lg:inset-auto lg:sticky lg:top-24 lg:z-auto lg:h-[calc(100dvh-7.5rem)] lg:w-[clamp(540px,60%,1060px)] lg:shrink-0 lg:rounded-2xl lg:border lg:border-white/10"
     >
-      {/* Fundo: clicar fora fecha (a ficha segue montada atrás). */}
-      <div
-        data-testid="painel-fundo"
-        onClick={onFechar}
-        className="absolute inset-0 bg-black/60"
-      />
-      <div className="absolute inset-y-0 right-0 flex w-full flex-col border-l border-white/10 bg-[#0c1322] shadow-2xl sm:w-[94vw] lg:w-[min(940px,94vw)]">
         {/* Cabeçalho */}
         <div className="flex items-start gap-3 border-b border-white/10 px-4 py-3 shrink-0">
           <div className="min-w-0 flex-1">
@@ -202,11 +199,13 @@ export function PainelAtendimento({
           </button>
         </div>
 
-        {/* Corpo: conversa no centro, contexto à direita (no mobile, abaixo) */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        {/* Corpo: conversa no centro e contexto à direita quando o
+            painel está largo (2xl); abaixo disso o contexto empilha
+            dentro do painel, sob a conversa */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto 2xl:flex-row 2xl:overflow-hidden">
           <section
             aria-label="Conversa"
-            className="min-w-0 flex-1 px-4 pb-4 lg:overflow-y-auto"
+            className="min-w-0 flex-1 px-4 pb-4 2xl:overflow-y-auto"
           >
             <ConversaAtendimento
               atendimentoId={atendimentoId}
@@ -217,7 +216,7 @@ export function PainelAtendimento({
 
           <aside
             aria-label="Contexto do cliente"
-            className="shrink-0 space-y-5 border-t border-white/10 bg-white/[0.02] px-4 py-4 lg:w-80 lg:overflow-y-auto lg:border-l lg:border-t-0"
+            className="shrink-0 space-y-5 border-t border-white/10 bg-white/[0.02] px-4 py-4 2xl:w-80 2xl:overflow-y-auto 2xl:border-l 2xl:border-t-0"
           >
             {semContexto ? (
               <p className="text-xs text-white/40">
@@ -342,7 +341,6 @@ export function PainelAtendimento({
             </div>
           </aside>
         </div>
-      </div>
-    </div>
+    </aside>
   );
 }

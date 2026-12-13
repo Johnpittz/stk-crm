@@ -271,8 +271,10 @@ describe("/clientes/[clienteId] — abas", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Conversa/i }));
 
-    // o painel desliza SOBRE a ficha: conversa no centro…
+    // o painel DIVIDE a tela com a ficha: conversa no centro…
     const painel = await screen.findByTestId("painel-atendimento");
+    // …sem fundo escuro por cima: nada cobre a ficha
+    expect(screen.queryByTestId("painel-fundo")).toBeNull();
     expect(
       await within(painel).findByText(/temos 30% de desconto esta semana/i)
     ).toBeTruthy();
@@ -283,7 +285,7 @@ describe("/clientes/[clienteId] — abas", () => {
     expect(within(painel).getAllByText("proposta_feita").length).toBeGreaterThan(0);
     expect(within(painel).getByText("GD Maria")).toBeTruthy();
     expect(within(painel).getAllByText(/GD – 30%/).length).toBeGreaterThan(0);
-    // a ficha NÃO desmontou: o título segue na tela, atrás do painel
+    // a ficha NÃO desmontou: o título segue na tela, AO LADO do painel
     expect(screen.getByRole("heading", { name: /Rede ABC/ })).toBeTruthy();
 
     // fechar devolve o usuário à ficha, no mesmo lugar (aba e lista)

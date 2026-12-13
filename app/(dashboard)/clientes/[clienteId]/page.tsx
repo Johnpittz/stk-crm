@@ -322,8 +322,8 @@ export default function ClienteDetalhePage() {
   const [faturasReciee, setFaturasReciee] = useState<FaturaReciee[]>([]);
   const [analisesReciee, setAnalisesReciee] = useState<AnaliseReciee[]>([]);
   const [atendimentos, setAtendimentos] = useState<Atendimento[]>([]);
-  // FASE 2 (13/12): atendimento aberto no PAINEL LATERAL sobre a ficha
-  // (null = painel fechado; a ficha nunca desmonta por causa dele).
+  // FASE 2 (13/12): atendimento aberto no painel ACOPLADO ao lado da
+  // ficha (null = painel fechado; a ficha nunca desmonta por causa dele).
   const [painelAtendimento, setPainelAtendimento] =
     useState<Atendimento | null>(null);
   const [expandedFatura, setExpandedFatura] = useState<string | null>(null);
@@ -728,7 +728,11 @@ export default function ClienteDetalhePage() {
   // ─── Render ───
 
   return (
-    <div className="space-y-4 min-h-screen">
+    <div className="flex items-start gap-5">
+      {/* Coluna da ficha: quando o painel do atendimento abre, ela
+          ENCOLHE (flex-1 + min-w-0) e a tela se divide — a ficha
+          nunca desmonta nem fica coberta. */}
+      <div className="min-w-0 flex-1 space-y-4">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -869,10 +873,13 @@ export default function ClienteDetalhePage() {
           <TabOportunidades oportunidades={allOportunidades} oportunidadesPorEtapa={oportunidadesPorEtapa} />
         )}
       </div>
+      </div>
 
-      {/* FASE 2 (13/12): painel lateral do atendimento SOBRE a ficha —
-          a ficha (e a aba) continuam montadas atrás; fechar devolve o
-          usuário ao ponto exato onde ele estava. */}
+      {/* ATENDIMENTO — painel ACOPLADO (Fase 2 + ajuste de formato
+          de 13/12): em telas largas ele é a segunda coluna do layout
+          e DIVIDE a tela com a ficha ao lado; em tela estreita ocupa
+          a tela toda. Fechar devolve a ficha à largura total, no
+          ponto exato onde o usuário estava (aba e rolagem). */}
       {painelAtendimento && (
         <PainelAtendimento
           atendimentoId={painelAtendimento.id}

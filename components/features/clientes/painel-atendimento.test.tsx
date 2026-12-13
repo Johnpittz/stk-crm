@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 /**
- * PainelAtendimento — a gaveta lateral do atendimento sobre a ficha
- * (Atendimento automático, Fase 2). A conversa é mockada: aqui o foco
- * é o PAINEL — conversa + coluna de contexto (linhas, funil,
- * propostas, disparos recebidos derivados das mensagens) e as três
- * formas de fechar (X, clique fora, Esc).
+ * PainelAtendimento — o painel ACOPLADO do atendimento ao lado da
+ * ficha (Atendimento automático, Fase 2 + ajuste de formato de
+ * 13/12): a tela se DIVIDE (ficha à esquerda, painel à direita), sem
+ * fundo escuro, sem sobreposição e sem trava de rolagem. A conversa é
+ * mockada: aqui o foco é o PAINEL — conversa + coluna de contexto
+ * (linhas, funil, propostas, disparos recebidos derivados das
+ * mensagens), as formas de fechar (X e Esc) e o comportamento
+ * responsivo (tela cheia em tela estreita, sticky no desktop).
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ComponentProps } from "react";
@@ -109,11 +112,33 @@ describe("PainelAtendimento (Fase 2)", () => {
     expect(onFechar).toHaveBeenCalledTimes(1);
   });
 
-  it("fecha clicando no fundo (fora do painel)", () => {
+  it("é ACOPLADO: sem fundo escuro, sem modal e sem travar a rolagem do corpo", () => {
     conversa.mensagens = [];
-    const { onFechar } = renderPainel();
-    fireEvent.click(screen.getByTestId("painel-fundo"));
-    expect(onFechar).toHaveBeenCalledTimes(1);
+    renderPainel();
+    const painel = screen.getByTestId("painel-atendimento");
+
+    // nada de camada escura clicável sobre a ficha (a antiga gaveta)
+    expect(screen.queryByTestId("painel-fundo")).toBeNull();
+    // não é modal: a ficha ao lado segue utilizável
+    expect(painel.getAttribute("aria-modal")).toBeNull();
+    // a rolagem da página NÃO é travada
+    expect(document.body.style.overflow).toBe("");
+    // no desktop ele faz parte do layout (sticky), não uma camada fixed
+    expect(painel.className).toContain("lg:sticky");
+    expect(painel.className).toContain("lg:w-[clamp(540px,60%,1060px)]");
+  });
+
+  it("em tela estreita ocupa a tela toda (fixed); no desktop divide a tela", () => {
+    conversa.mensagens = [];
+    renderPainel();
+    const painel = screen.getByTestId("painel-atendimento");
+
+    // base (mobile): tela cheia por cima de tudo, como uma tela própria
+    expect(painel.className).toContain("fixed");
+    expect(painel.className).toContain("inset-0");
+    // a partir de lg: sai do fixed e entra no fluxo, ao lado da ficha
+    expect(painel.className).toContain("lg:inset-auto");
+    expect(painel.className).toContain("lg:h-[calc(100dvh-7.5rem)]");
   });
 
   it("fecha com Esc", () => {
