@@ -5,7 +5,7 @@
  * abas e as consultas de cada aba (on demand).
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 
 const estado = vi.hoisted(() => ({
   push: [] as string[],
@@ -24,6 +24,13 @@ vi.mock("@/lib/supabase/client", async () => {
   const cliente = { from: (t: string) => {
     estado.consultas.push(t);
     return cenario.builder(t);
+  },
+  // a conversa do painel (Fase 2) pede a sessão para chamar a rota de
+  // mensagens — sem isto o ConversaAtendimento cai no estado de erro
+  auth: {
+    getSession: async () => ({
+      data: { session: { access_token: "tok-teste" } },
+    }),
   } };
   estado.cliente = cliente;
   return { createClient: () => cliente };
@@ -62,7 +69,10 @@ beforeEach(() => {
   cenario.tabelas.faturas_reciee = [];
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 async function aguardarFicha() {
   await waitFor(() => expect(screen.queryByText(/Carregando cliente/i)).toBeNull());
@@ -203,6 +213,86 @@ describe("/clientes/[clienteId] — abas", () => {
     expect(screen.getByText("STK-1")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Conversa/i })).toBeTruthy();
     expect(screen.queryByText(/conversa alheia/i)).toBeNull();
+  });
+
+  it("botão Conversa abre o PAINEL LATERAL com conversa + contexto, e fechar não desmonta a ficha (Fase 2)", async () => {
+    cenario.tabelas.atendimentos = [
+      {
+        id: "at-tel", cliente_id: null, telefone_cliente: "1130000000",
+        nome_cliente: "Maria", canal: "whatsapp", status: "aberto",
+        instancia: "STK-1", created_at: "2026-12-10",
+        ultima_mensagem: "Olá Maria, temos 30% de desconto",
+        ultima_mensagem_data: "2026-12-12T10:00:00Z",
+      },
+    ];
+    cenario.tabelas.oportunidades = [
+      { id: "o1", cliente_id: "c1", titulo: "GD Maria", etapa: "proposta_feita", tipo: "gd", valor_proposta: 34440, created_at: "2026-12-10" },
+      { id: "o2", cliente_id: "c1", titulo: "GD antiga", etapa: "novo", tipo: "gd", valor_proposta: null, created_at: "2026-12-01" },
+    ];
+    cenario.tabelas.axs_propostas = [
+      { id: "ax1", cliente_id: "c1", axs_card_id: "123", axs_status: "criada", axs_mensalidade: 767.88, created_at: "2026-12-10" },
+    ];
+    cenario.tabelas.cliente_pasta_linhas = [
+      { id: "l1", cliente_id: "c1", linha: "usina", dados: { potencia_kwp: 8.4 }, created_at: "2026-12-01" },
+    ];
+    cenario.tabelas.bulk_campaigns = [{ id: "camp-1", name: "GD – 30%" }];
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).startsWith("/api/atendimentos/mensagens")) {
+        return {
+          ok: true,
+          json: async () => ({
+            mensagens: [
+              {
+                id: "m1", remetente: "vendedor",
+                conteudo: "Olá Maria, temos 30% de desconto esta semana",
+                created_at: "2026-12-12T10:00:00.000Z",
+                media_url: null, media_type: null, ack_status: "read",
+                origem: "disparo", campaign_id: "camp-1",
+              },
+              {
+                id: "m2", remetente: "cliente", conteudo: "Quero saber mais",
+                created_at: "2026-12-12T10:30:00.000Z",
+                media_url: null, media_type: null, ack_status: null,
+                origem: "webhook", campaign_id: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    render(<ClienteDetalhePage />);
+    await aguardarFicha();
+    await irParaAba(/^Atendimentos$/i);
+    await waitFor(() =>
+      expect(screen.getByText(/Olá Maria, temos 30% de desconto/i)).toBeTruthy()
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Conversa/i }));
+
+    // o painel desliza SOBRE a ficha: conversa no centro…
+    const painel = await screen.findByTestId("painel-atendimento");
+    expect(
+      await within(painel).findByText(/temos 30% de desconto esta semana/i)
+    ).toBeTruthy();
+    expect(within(painel).getByText(/Quero saber mais/i)).toBeTruthy();
+    // …e o contexto à direita: linhas, etapa do funil, propostas, disparos
+    expect(within(painel).getByText("GD")).toBeTruthy();
+    expect(within(painel).getByText("Usina Própria")).toBeTruthy();
+    expect(within(painel).getAllByText("proposta_feita").length).toBeGreaterThan(0);
+    expect(within(painel).getByText("GD Maria")).toBeTruthy();
+    expect(within(painel).getAllByText(/GD – 30%/).length).toBeGreaterThan(0);
+    // a ficha NÃO desmontou: o título segue na tela, atrás do painel
+    expect(screen.getByRole("heading", { name: /Rede ABC/ })).toBeTruthy();
+
+    // fechar devolve o usuário à ficha, no mesmo lugar (aba e lista)
+    fireEvent.click(within(painel).getByRole("button", { name: /Fechar painel/i }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("painel-atendimento")).toBeNull()
+    );
+    expect(screen.getByRole("heading", { name: /Rede ABC/ })).toBeTruthy();
+    expect(screen.getByText(/Olá Maria, temos 30% de desconto/i)).toBeTruthy();
   });
 
   it("aba GD busca oportunidades e propostas AXS", async () => {

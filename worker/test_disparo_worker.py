@@ -1314,8 +1314,11 @@ class _RestFalsoAtendimento:
         self.mensagens = []
         self.clientes = []
         self.posts = []  # (tabela, payload) — para asserções
+        self.patches = []  # (query, payload) — carimbo do selo (Fase 2)
         self.sem_migration_113 = False
         self.explodir = False
+        self.falhar_patch = False
+        self.explodir_patch = False
         self._seq = 0
 
     def _novo_id(self, prefixo):
@@ -1345,9 +1348,25 @@ class _RestFalsoAtendimento:
         if method == "GET" and table == "clientes":
             return 200, list(self.clientes)
         if method == "GET" and table == "atendimento_mensagens":
+            # Pré-113: selecionar a coluna origem é erro do PostgREST —
+            # é o sinal para o worker cair na consulta simples (Fase 2).
+            if self.sem_migration_113 and "origem" in query:
+                return 400, {"message": "column atendimento_mensagens.origem does not exist"}
             aid = self._eq(query, "atendimento_id")
             return 200, [m for m in self.mensagens
                          if m.get("atendimento_id") == aid]
+        if method == "PATCH" and table == "atendimento_mensagens":
+            self.patches.append((query, payload))
+            if self.explodir_patch:
+                raise RuntimeError("PATCH explodiu de mentira")
+            if self.falhar_patch:
+                return 500, {"message": "erro de mentira no PATCH"}
+            alvo = self._eq(query, "id")
+            for m in self.mensagens:
+                if m.get("id") == alvo:
+                    m.update(payload or {})
+                    return 200, [m]
+            return 200, []
         if method == "POST" and table == "atendimentos":
             row = dict(payload)
             row["id"] = self._novo_id("atd")
@@ -1538,6 +1557,192 @@ class TestAtendimentoAutomaticoFase1(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNone(rest.mensagens[0]["media_url"])
         self.assertEqual(rest.mensagens[0]["media_type"], "image")
+
+
+class TestCarimboSeloFase2(unittest.TestCase):
+    """FASE 2 (13/12) — carimbo do selo: quando o WEBHOOK grava o envio
+    primeiro (origem='webhook'), o worker não duplica a mensagem, mas
+    ATUALIZA a linha dele com origem='disparo' + campaign_id. O
+    whatsapp_message_id idêntico é a prova de que é o mesmo envio."""
+
+    CAMPANHA = {"id": "camp-1", "name": "GD teste"}
+
+    def _rest_com_fio(self):
+        rest = _RestFalsoAtendimento()
+        rest.atendimentos.append({
+            "id": "atd-1", "telefone_cliente": "5562999990000",
+            "instancia": "STK-1", "status": "aberto",
+        })
+        return rest
+
+    def test_carimbo_quando_webhook_gravou_primeiro(self):
+        rest = self._rest_com_fio()
+        # o webhook foi mais rápido: o texto já está no fio, sem o selo
+        rest.mensagens.append({
+            "id": "msg-webhook", "atendimento_id": "atd-1",
+            "remetente": "vendedor", "conteudo": "Olá Maria, tudo bem?",
+            "whatsapp_message_id": "mid-texto",
+            "origem": "webhook", "campaign_id": None,
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:2], rest=rest)
+        self.assertTrue(ok)
+        # NENHUMA duplicata: texto (carimbado) + imagem (nova) = 2 linhas
+        self.assertEqual(len(rest.mensagens), 2)
+        texto = next(m for m in rest.mensagens
+                     if m["whatsapp_message_id"] == "mid-texto")
+        self.assertEqual(texto["id"], "msg-webhook")
+        self.assertEqual(texto["origem"], "disparo")
+        self.assertEqual(texto["campaign_id"], "camp-1")
+        # o carimbo foi UM PATCH, mirando a linha do webhook
+        self.assertEqual(len(rest.patches), 1)
+        query, payload = rest.patches[0]
+        self.assertIn("id=eq.msg-webhook", query)
+        self.assertEqual(payload, {"origem": "disparo",
+                                   "campaign_id": "camp-1"})
+        # a imagem, que o webhook não tinha, nasceu já com o selo
+        imagem = next(m for m in rest.mensagens
+                      if m["whatsapp_message_id"] == "mid-img")
+        self.assertEqual(imagem["origem"], "disparo")
+        self.assertEqual(imagem["campaign_id"], "camp-1")
+
+    def test_linha_ja_carimbada_fica_intocada(self):
+        rest = self._rest_com_fio()
+        rest.mensagens.append({
+            "id": "msg-ja", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-texto",
+            "origem": "disparo", "campaign_id": "camp-original",
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:1], rest=rest)
+        self.assertTrue(ok)
+        self.assertEqual(rest.patches, [])
+        self.assertEqual(len(rest.mensagens), 1)
+        self.assertEqual(rest.mensagens[0]["campaign_id"], "camp-original")
+
+    def test_linhas_de_outra_origem_ficam_intocadas(self):
+        rest = self._rest_com_fio()
+        rest.mensagens.append({
+            "id": "msg-manual", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-texto",
+            "origem": "manual", "campaign_id": None,
+        })
+        rest.mensagens.append({
+            "id": "msg-sistema", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-img",
+            "origem": "sistema", "campaign_id": None,
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:2], rest=rest)
+        self.assertTrue(ok)
+        # nenhum PATCH, nenhuma duplicata, origens preservadas
+        self.assertEqual(rest.patches, [])
+        self.assertEqual(len(rest.mensagens), 2)
+        origens = {m["id"]: m["origem"] for m in rest.mensagens}
+        self.assertEqual(origens, {"msg-manual": "manual",
+                                   "msg-sistema": "sistema"})
+
+    def test_erro_no_patch_nao_levanta_nem_duplica(self):
+        rest = self._rest_com_fio()
+        rest.falhar_patch = True
+        rest.mensagens.append({
+            "id": "msg-webhook", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-texto",
+            "origem": "webhook", "campaign_id": None,
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:1], rest=rest)
+        # PATCH falhou (500): a função segue, devolve True (a conversa
+        # está completa — só o selo não entrou) e nada duplicou
+        self.assertTrue(ok)
+        self.assertEqual(len(rest.patches), 1)
+        self.assertEqual(len(rest.mensagens), 1)
+        self.assertEqual(rest.mensagens[0]["origem"], "webhook")
+
+    def test_explosao_no_patch_nao_levanta(self):
+        rest = self._rest_com_fio()
+        rest.explodir_patch = True
+        rest.mensagens.append({
+            "id": "msg-webhook", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-texto",
+            "origem": "webhook", "campaign_id": None,
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:1], rest=rest)
+        self.assertTrue(ok)
+        self.assertEqual(len(rest.mensagens), 1)
+
+    def test_pre_113_nao_tenta_carimbar(self):
+        rest = self._rest_com_fio()
+        rest.sem_migration_113 = True
+        rest.mensagens.append({
+            "id": "msg-webhook", "atendimento_id": "atd-1",
+            "whatsapp_message_id": "mid-texto",
+            "origem": "webhook", "campaign_id": None,
+        })
+        ok = w.registrar_atendimento_disparo(
+            self.CAMPANHA, "STK-1", "62999990000", "Maria",
+            _enviados_exemplo()[:2], rest=rest)
+        self.assertTrue(ok)
+        # sem a coluna origem, a consulta rica falha e o worker cai na
+        # simples: dedup funciona, carimbo nem é tentado, sem erro
+        self.assertEqual(rest.patches, [])
+        ids = [m["whatsapp_message_id"] for m in rest.mensagens]
+        self.assertEqual(ids.count("mid-texto"), 1)
+        self.assertIn("mid-img", ids)
+
+
+class TestProcessarCampanhaCarimboFase2(unittest.TestCase):
+    """Integração: erro no PATCH do carimbo NÃO derruba o envio — a
+    campanha fecha com o contato ok e a conversa sem duplicata."""
+
+    def test_patch_falho_nao_derruba_o_envio(self):
+        rest = _RestFalsoAtendimento()
+        rest.falhar_patch = True
+        rest.atendimentos.append({
+            "id": "atd-1", "telefone_cliente": "5562999990000",
+            "instancia": "STK-1", "status": "aberto",
+        })
+        # o webhook gravou o passo ANTES de o worker fechar o contato
+        rest.mensagens.append({
+            "id": "msg-webhook", "atendimento_id": "atd-1",
+            "remetente": "vendedor", "conteudo": "Oi Maria",
+            "whatsapp_message_id": "m-ok",
+            "origem": "webhook", "campaign_id": None,
+        })
+        campanha = {
+            "id": "c-carimbo", "name": "Teste", "instancia": "STK-1",
+            "numbers": ["62999990000"],
+            "fluxo_mensagens": [{"type": "text", "content": "Oi {{nome}}"}],
+            "sent": 0, "failed": 0, "intervalo": 1, "intervalo_passos": 1,
+        }
+
+        def fake_passo(endpoint, payload, chat_id):
+            return 200, {"id": "m-ok"}, chat_id
+
+        with mock.patch.object(w, "reclamar_campanha", return_value=True), \
+             mock.patch.object(w, "status_sessao", return_value="WORKING"), \
+             mock.patch.object(w, "status_atual", return_value="running"), \
+             mock.patch.object(w, "resolver_contato",
+                               side_effect=lambda chat, sess: (chat, True)), \
+             mock.patch.object(w, "resolver_nome", return_value="Maria"), \
+             mock.patch.object(w, "registrar_log"), \
+             mock.patch.object(w, "atualizar_contadores") as contadores, \
+             mock.patch.object(w, "enviar_passo", side_effect=fake_passo), \
+             mock.patch.object(w, "supabase_rest", rest):
+            w.processar_campanha(campanha)
+
+        # o envio contou ok normalmente…
+        self.assertEqual(contadores.call_args[0][1:], (1, 0))
+        # …o carimbo foi tentado (e falhou em silêncio)…
+        self.assertEqual(len(rest.patches), 1)
+        # …e a conversa ficou com UMA mensagem só, sem duplicata
+        self.assertEqual(len(rest.mensagens), 1)
 
 
 class TestProcessarCampanhaAtendimentoFase1(unittest.TestCase):

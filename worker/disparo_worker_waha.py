@@ -751,6 +751,41 @@ def _criar_atendimento(telefone_norm: str, session: str, nome: str,
     return None
 
 
+def _carimbar_selo_disparo(linha, campaign_id, rest=None) -> None:
+    """FASE 2 (13/12) — carimbo do selo do disparo numa linha que o
+    WEBHOOK gravou primeiro.
+
+    A corrida foi provada ao vivo na prova da Fase 1: o webhook também
+    grava os envios da sessão, e quando ELE grava antes do worker, a
+    linha nasce com origem='webhook' e o dedup do worker só pulava a
+    cópia (correto — nada de duplicar), mas o selo da campanha não
+    entrava nunca. Aqui o worker ATUALIZA a linha do webhook gravando
+    origem='disparo' + campaign_id: o whatsapp_message_id idêntico é a
+    prova de que é ESTE envio, não outra mensagem.
+
+    Só mexe em linha com origem='webhook' — 'disparo' já carimbada,
+    'manual', 'sistema' e linha sem origem ficam exatamente como estão.
+    Best-effort absoluto: qualquer erro vai para stderr e NUNCA levanta
+    — o selo é decoração da memória; o disparo não atrasa por ele.
+    """
+    rest = rest or supabase_rest
+    try:
+        if not linha or linha.get("origem") != "webhook":
+            return
+        linha_id = linha.get("id")
+        if not linha_id:
+            return
+        status, _resp = rest(
+            "PATCH", "atendimento_mensagens", f"?id=eq.{linha_id}",
+            {"origem": "disparo", "campaign_id": campaign_id})
+        if status not in (200, 201, 204):
+            print(f"[Worker] ATENDIMENTO: carimbo do selo -> {status} "
+                  f"(mensagem {linha_id})", file=sys.stderr)
+    except Exception as e:
+        print(f"[Worker] ATENDIMENTO: erro ao carimbar o selo "
+              f"(disparo segue): {e}", file=sys.stderr)
+
+
 def registrar_atendimento_disparo(campaign: dict, session: str, telefone: str,
                                   nome: str, enviados: list, rest=None) -> bool:
     """FASE 1 — grava os passos ENVIADOS de um contato (todos ok) no
@@ -800,19 +835,43 @@ def registrar_atendimento_disparo(campaign: dict, session: str, telefone: str,
         ids = [e.get("waha_message_id") for e in enviados
                if e.get("waha_message_id")]
         ja_gravados = set()
+        linhas_por_mid = {}
         if ids:
+            # FASE 2 (13/12): a consulta traz id+origem junto — quando o
+            # webhook gravou o envio PRIMEIRO, a linha dele recebe o
+            # CARIMBO do selo em vez de só ser pulada (ver
+            # _carimbar_selo_disparo). Pré-migration 113 a coluna origem
+            # não existe e esta consulta falha: cai na versão simples
+            # (só os ids), sem carimbo — degrada sem erro, como o resto
+            # da Fase 1 fazia.
             status, data = rest(
                 "GET", "atendimento_mensagens",
                 f"?atendimento_id=eq.{atendimento_id}"
                 "&whatsapp_message_id=not.is.null"
-                "&select=whatsapp_message_id&limit=500")
+                "&select=id,whatsapp_message_id,origem&limit=500")
             if status == 200 and isinstance(data, list):
-                ja_gravados = {d.get("whatsapp_message_id") for d in data}
+                for d in data:
+                    mid_gravado = d.get("whatsapp_message_id")
+                    if mid_gravado:
+                        ja_gravados.add(mid_gravado)
+                        linhas_por_mid[mid_gravado] = d
+            else:
+                status, data = rest(
+                    "GET", "atendimento_mensagens",
+                    f"?atendimento_id=eq.{atendimento_id}"
+                    "&whatsapp_message_id=not.is.null"
+                    "&select=whatsapp_message_id&limit=500")
+                if status == 200 and isinstance(data, list):
+                    ja_gravados = {d.get("whatsapp_message_id") for d in data}
 
         rows = []
         for e in enviados:
             mid = e.get("waha_message_id")
             if mid and mid in ja_gravados:
+                # Já está na conversa: NUNCA duplica. Se quem gravou foi
+                # o webhook, a linha está sem o selo — carimba agora.
+                _carimbar_selo_disparo(linhas_por_mid.get(mid),
+                                       campaign.get("id"), rest=rest)
                 continue
             if e.get("tipo") == "text":
                 conteudo = e.get("texto") or ""

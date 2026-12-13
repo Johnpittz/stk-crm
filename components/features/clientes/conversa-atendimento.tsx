@@ -12,7 +12,7 @@
  * A novidade da Fase 1 é o SELO: mensagem com origem='disparo' mostra
  * de qual campanha ela veio (o worker grava origem + campaign_id).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, CheckCheck, Megaphone, MessageCircle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
@@ -96,14 +96,27 @@ function Checks({ ack }: { ack?: string | null }) {
 export function ConversaAtendimento({
   atendimentoId,
   instancia,
+  onMensagensCarregadas,
 }: {
   atendimentoId: string;
   instancia?: string | null;
+  /**
+   * FASE 2 (13/12): o painel lateral usa as mensagens já carregadas
+   * (e os nomes das campanhas do selo) para montar os "disparos
+   * recebidos" da coluna de contexto — sem buscar nada de novo.
+   */
+  onMensagensCarregadas?: (
+    mensagens: MensagemConversa[],
+    campanhas: Record<string, string>
+  ) => void;
 }) {
   const [mensagens, setMensagens] = useState<MensagemConversa[]>([]);
   const [campanhas, setCampanhas] = useState<Record<string, string>>({});
   const [estado, setEstado] = useState<"carregando" | "ok" | "erro">("carregando");
   const supabase = createClient();
+  // Ref para o callback não virar dependência do efeito de carga.
+  const callbackRef = useRef(onMensagensCarregadas);
+  callbackRef.current = onMensagensCarregadas;
 
   useEffect(() => {
     let vivo = true;
@@ -131,16 +144,24 @@ export function ConversaAtendimento({
         const ids = Array.from(
           new Set(msgs.map((m) => m.campaign_id).filter(Boolean))
         ) as string[];
-        if (ids.length > 0) {
+        if (ids.length === 0) {
+          callbackRef.current?.(msgs, {});
+          return;
+        }
+        {
           const { data: camps } = await supabase
             .from("bulk_campaigns")
             .select("id, name")
             .in("id", ids);
+          const mapa: Record<string, string> = camps
+            ? Object.fromEntries(
+                camps.map((c: { id: string; name: string }) => [c.id, c.name])
+              )
+            : {};
           if (vivo && camps) {
-            setCampanhas(
-              Object.fromEntries(camps.map((c: { id: string; name: string }) => [c.id, c.name]))
-            );
+            setCampanhas(mapa);
           }
+          if (vivo) callbackRef.current?.(msgs, mapa);
         }
       } catch {
         if (vivo) setEstado("erro");

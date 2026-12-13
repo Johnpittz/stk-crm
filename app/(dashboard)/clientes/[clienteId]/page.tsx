@@ -10,7 +10,11 @@ import {
   atendimentoDoCliente,
   mesclarAtendimentos,
 } from "@/lib/clientes/atendimentos-cliente";
-import { ConversaAtendimento } from "@/components/features/clientes/conversa-atendimento";
+import { PainelAtendimento } from "@/components/features/clientes/painel-atendimento";
+import {
+  etapaFunilAtual,
+  rotulosLinhasCliente,
+} from "@/lib/clientes/painel-atendimento";
 import { BotaoProposta } from "@/components/features/propostas/botao-proposta";
 import {
   ArrowLeft,
@@ -318,6 +322,10 @@ export default function ClienteDetalhePage() {
   const [faturasReciee, setFaturasReciee] = useState<FaturaReciee[]>([]);
   const [analisesReciee, setAnalisesReciee] = useState<AnaliseReciee[]>([]);
   const [atendimentos, setAtendimentos] = useState<Atendimento[]>([]);
+  // FASE 2 (13/12): atendimento aberto no PAINEL LATERAL sobre a ficha
+  // (null = painel fechado; a ficha nunca desmonta por causa dele).
+  const [painelAtendimento, setPainelAtendimento] =
+    useState<Atendimento | null>(null);
   const [expandedFatura, setExpandedFatura] = useState<string | null>(null);
   const [tabLoading, setTabLoading] = useState(false);
   const [analisesLoaded, setAnalisesLoaded] = useState(false);
@@ -466,6 +474,38 @@ export default function ClienteDetalhePage() {
               porTelefone
             )
           );
+          // ATENDIMENTO AUTOMÁTICO — FASE 2 (13/12): o painel lateral
+          // mostra o CONTEXTO do cliente ao lado da conversa (linhas,
+          // etapa do funil, propostas). São as MESMAS consultas que as
+          // abas GD/Ações em Aberto/pasta já fazem — só passam a ser
+          // carregadas também aqui, para o painel não nascer vazio.
+          const [oppPainelRes, axsPainelRes, linhasPainelRes] =
+            await Promise.all([
+              supabase
+                .from("oportunidades")
+                .select("*")
+                .eq("cliente_id", clienteId)
+                .order("created_at", { ascending: false }),
+              supabase
+                .from("axs_propostas")
+                .select("*")
+                .eq("cliente_id", clienteId)
+                .order("created_at", { ascending: false }),
+              supabase
+                .from("cliente_pasta_linhas")
+                .select("*")
+                .eq("cliente_id", clienteId)
+                .order("created_at", { ascending: true }),
+            ]);
+          if (oppPainelRes.data) setOportunidades(oppPainelRes.data);
+          if (axsPainelRes.data) setAxsPropostas(axsPainelRes.data);
+          if (linhasPainelRes.data) {
+            const agrupadas: Record<string, LinhaRegistro[]> = {};
+            for (const reg of linhasPainelRes.data as LinhaRegistro[]) {
+              (agrupadas[reg.linha] ??= []).push(reg);
+            }
+            setLinhasCliente((atual) => ({ ...atual, ...agrupadas }));
+          }
           break;
         }
         case "oportunidades": {
@@ -819,13 +859,53 @@ export default function ClienteDetalhePage() {
         )}
 
         {!tabLoading && activeTab === "atendimentos" && (
-          <TabAtendimentos atendimentos={atendimentos} />
+          <TabAtendimentos
+            atendimentos={atendimentos}
+            onAbrirConversa={(a) => setPainelAtendimento(a)}
+          />
         )}
 
         {!tabLoading && activeTab === "oportunidades" && (
           <TabOportunidades oportunidades={allOportunidades} oportunidadesPorEtapa={oportunidadesPorEtapa} />
         )}
       </div>
+
+      {/* FASE 2 (13/12): painel lateral do atendimento SOBRE a ficha —
+          a ficha (e a aba) continuam montadas atrás; fechar devolve o
+          usuário ao ponto exato onde ele estava. */}
+      {painelAtendimento && (
+        <PainelAtendimento
+          atendimentoId={painelAtendimento.id}
+          instancia={painelAtendimento.instancia}
+          telefone={painelAtendimento.telefone_cliente}
+          nomeCliente={
+            painelAtendimento.nome_cliente || cliente?.nome_razao_social
+          }
+          status={painelAtendimento.status}
+          linhas={rotulosLinhasCliente({
+            temGd:
+              Boolean(cliente?.axs_card_id) ||
+              axsPropostas.length > 0 ||
+              oportunidades.some((o) => o.tipo === "gd"),
+            registrosPorLinha: linhasCliente,
+          })}
+          etapaFunil={etapaFunilAtual(oportunidades)}
+          propostas={oportunidades.slice(0, 5).map((o) => ({
+            id: o.id,
+            titulo: o.titulo,
+            etapa: o.etapa,
+            valor: o.valor_proposta,
+            data: o.created_at,
+          }))}
+          axsPropostas={axsPropostas.slice(0, 5).map((p) => ({
+            id: p.id,
+            status: p.axs_status,
+            mensalidade: p.axs_mensalidade,
+            data: p.created_at,
+          }))}
+          onFechar={() => setPainelAtendimento(null)}
+        />
+      )}
     </div>
   );
 }
@@ -1221,11 +1301,17 @@ function TabReciee({
 
 // ─── Tab: ATENDIMENTOS ───
 
-function TabAtendimentos({ atendimentos }: { atendimentos: Atendimento[] }) {
-  // FASE 1 (12/12): o cartão deixou de ser morto — expandir mostra a
-  // CONVERSA daquele fio (mensagens em ordem, mídia e o selo da
-  // campanha nas vindas de disparo), sem sair da ficha.
-  const [abertoId, setAbertoId] = useState<string | null>(null);
+function TabAtendimentos({
+  atendimentos,
+  onAbrirConversa,
+}: {
+  atendimentos: Atendimento[];
+  onAbrirConversa: (a: Atendimento) => void;
+}) {
+  // FASE 1 (12/12): a aba passou a achar os fios também pelo telefone.
+  // FASE 2 (13/12): o botão "Conversa" abre o PAINEL LATERAL sobre a
+  // ficha (conversa no centro + contexto à direita) — a lista da aba
+  // continua sendo a porta de entrada, a conversa mora no painel.
   return (
     <div className="space-y-3">
       <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -1244,7 +1330,6 @@ function TabAtendimentos({ atendimentos }: { atendimentos: Atendimento[] }) {
         <div className="space-y-2">
           {atendimentos.map((a) => {
             const CanalIcon = getCanalIcon(a.canal);
-            const aberto = abertoId === a.id;
             return (
               <div
                 key={a.id}
@@ -1300,21 +1385,13 @@ function TabAtendimentos({ atendimentos }: { atendimentos: Atendimento[] }) {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setAbertoId(aberto ? null : a.id)}
+                    onClick={() => onAbrirConversa(a)}
                     className="shrink-0 inline-flex items-center gap-1 text-xs text-[#8fb0ff] hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg px-2.5 py-1.5 transition-colors"
-                    aria-expanded={aberto}
                   >
-                    {aberto ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
+                    <MessageCircle className="h-3.5 w-3.5" />
                     Conversa
                   </button>
                 </div>
-                {aberto && (
-                  <ConversaAtendimento atendimentoId={a.id} instancia={a.instancia} />
-                )}
               </div>
             );
           })}

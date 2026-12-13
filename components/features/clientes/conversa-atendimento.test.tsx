@@ -158,6 +158,23 @@ describe("ConversaAtendimento (ficha do cliente)", () => {
     expect(screen.getAllByLabelText("Entregue").length).toBeGreaterThan(0);
   });
 
+  it("avisa o pai (painel da Fase 2) com as mensagens e os nomes das campanhas", async () => {
+    stubMensagens(MENSAGENS);
+    const onMensagensCarregadas = vi.fn();
+    render(
+      <ConversaAtendimento
+        atendimentoId="at-1"
+        onMensagensCarregadas={onMensagensCarregadas}
+      />
+    );
+
+    await screen.findAllByText(/Campanha GD – 30%/);
+    expect(onMensagensCarregadas).toHaveBeenCalledTimes(1);
+    const [msgs, camps] = onMensagensCarregadas.mock.calls[0];
+    expect(msgs).toHaveLength(5);
+    expect(camps).toEqual({ "camp-1": "GD – 30%" });
+  });
+
   it("sem mensagens, mostra o estado vazio da conversa", async () => {
     stubMensagens([]);
     render(<ConversaAtendimento atendimentoId="at-1" />);
