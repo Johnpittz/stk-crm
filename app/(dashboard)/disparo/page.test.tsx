@@ -12,6 +12,9 @@ vi.mock("@/components/features/disparo/bulk-sender", () => ({
     <div data-testid="painel-envios" data-apenas-painel={String(!!props.apenasPainel)} />
   ),
 }));
+vi.mock("@/components/features/disparo/sucesso-por-horario", () => ({
+  SucessoPorHorario: () => <div data-testid="sucesso-horario" />,
+}));
 // O conteúdo mora em components/features/campanhas (a page da rota virou casca
 // fina que só re-exporta este componente)
 vi.mock("@/components/features/campanhas/campanhas-conteudo", () => ({
@@ -49,6 +52,8 @@ describe(" /disparo reorganizado em abas (25/11)", () => {
     render(<DisparoPage />);
     const painel = screen.getByTestId("painel-envios");
     expect(painel.getAttribute("data-apenas-painel")).toBe("true");
+    // SUCESSO POR HORÁRIO (13/12) — bloco da Visão Geral, abaixo do painel
+    expect(screen.getByTestId("sucesso-horario")).toBeTruthy();
     // as outras seções ficam fechadas (não renderizadas)
     expect(screen.queryByTestId("sec-campanhas")).toBeNull();
     expect(screen.queryByTestId("sec-relatorios")).toBeNull();

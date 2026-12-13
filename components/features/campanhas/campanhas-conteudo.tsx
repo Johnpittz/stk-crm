@@ -52,8 +52,9 @@ interface Disparo {
   created_at: string;
   updated_at?: string;
   error_log?: string;
-  /** M1 — 'remarketing' = público sem resposta 24h (auditoria fica em `regra`) */
-  tipo?: 'avulso' | 'remarketing';
+  /** M1 — 'remarketing' = público sem resposta 24h (auditoria fica em `regra`);
+      'massa' = importado em lote; 'avulso' = direto na tela (DEFAULT do banco) */
+  tipo?: 'avulso' | 'massa' | 'remarketing';
   regra?: Record<string, any>;
   fluxo_mensagens?: any;
   instancia?: string;
@@ -764,6 +765,164 @@ export const FILTROS_STATUS = [
 ] as const;
 
 /**
+ * FILTRO COMPLETO DOS DISPAROS (13/12/2026, pedido do João) — a lista
+ * misturava massa, avulso e remarketing de qualquer sessão e época, e o
+ * único filtro era o status (derivado por GRUPO). A barra nova filtra
+ * por TIPO, STATUS, SESSÃO, PERÍODO e BUSCA, combinados (AND) e no
+ * nível do DISPARO — é ele que tem tipo, sessão e data de criação:
+ * um grupo aparece quando pelo menos um disparo dele casa com tudo, e
+ * o detalhe do grupo mostra só os disparos que casaram. Sem nenhum
+ * filtro ativo, a lista é exatamente a de antes (inclusive os grupos
+ * sem disparos). Funções puras, testáveis.
+ */
+export type TipoFiltroDisparo = 'massa' | 'avulso' | 'remarketing';
+export type PeriodoFiltroDisparo = 'hoje' | '7d' | '30d' | 'tudo';
+
+export interface FiltrosDisparos {
+  tipo: 'todos' | TipoFiltroDisparo;
+  status: 'todos' | StatusDisparo;
+  /** 'todas' ou o valor cru de bulk_campaigns.instancia */
+  sessao: string;
+  periodo: PeriodoFiltroDisparo;
+  busca: string;
+}
+
+export const FILTROS_DISPAROS_INICIAL: FiltrosDisparos = {
+  tipo: 'todos',
+  status: 'todos',
+  sessao: 'todas',
+  periodo: 'tudo',
+  busca: '',
+};
+
+/**
+ * Tipo REAL do disparo (bulk_campaigns.tipo): 'massa' e 'remarketing'
+ * se preservam; 'avulso', ausente (linhas antigas) ou desconhecido
+ * viram 'avulso' — a convenção da tela e o DEFAULT da coluna no banco.
+ */
+export function tipoDoDisparo(disparo: { tipo?: string | null }): TipoFiltroDisparo {
+  if (disparo?.tipo === 'massa' || disparo?.tipo === 'remarketing') return disparo.tipo;
+  return 'avulso';
+}
+
+export function filtrosDisparosAtivos(f: FiltrosDisparos): boolean {
+  return (
+    f.tipo !== 'todos' ||
+    f.status !== 'todos' ||
+    f.sessao !== 'todas' ||
+    f.periodo !== 'tudo' ||
+    f.busca.trim() !== ''
+  );
+}
+
+/** Texto comparável da busca: minúsculas e sem acentos ("Promoção" ~ "promocao"). */
+export function textoBuscaDisparo(s?: string | null): string {
+  return (s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+/** Dia civil (AAAA-MM-DD) em America/Sao_Paulo — o "hoje" do operador. */
+export function diaEmSaoPaulo(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+/**
+ * O disparo entra no período? 'hoje' = mesmo dia civil de SP; '7d'/'30d'
+ * = janela corrida para trás a partir de agora; 'tudo' = sempre.
+ */
+export function disparoNoPeriodo(
+  criadoEm: string | null | undefined,
+  periodo: PeriodoFiltroDisparo,
+  agora: Date,
+): boolean {
+  if (periodo === 'tudo') return true;
+  const t = new Date(criadoEm || '').getTime();
+  if (Number.isNaN(t)) return false;
+  if (periodo === 'hoje') return diaEmSaoPaulo(new Date(t)) === diaEmSaoPaulo(agora);
+  const dias = periodo === '7d' ? 7 : 30;
+  return t >= agora.getTime() - dias * 24 * 60 * 60 * 1000;
+}
+
+/** Um disparo casa com TODOS os filtros ativos (AND)? */
+export function disparoCorrespondeFiltros(
+  disparo: Disparo,
+  nomeGrupo: string,
+  f: FiltrosDisparos,
+  agora: Date,
+): boolean {
+  if (f.tipo !== 'todos' && tipoDoDisparo(disparo) !== f.tipo) return false;
+  if (f.status !== 'todos' && normalizarStatusDisparo(disparo.status) !== f.status) return false;
+  if (f.sessao !== 'todas' && (disparo.instancia || '') !== f.sessao) return false;
+  if (!disparoNoPeriodo(disparo.created_at, f.periodo, agora)) return false;
+  const busca = textoBuscaDisparo(f.busca.trim());
+  if (busca) {
+    const noNome = textoBuscaDisparo(disparo.name).includes(busca);
+    const noGrupo = textoBuscaDisparo(nomeGrupo).includes(busca);
+    if (!noNome && !noGrupo) return false;
+  }
+  return true;
+}
+
+/**
+ * Aplica os filtros sobre a lista já carregada: devolve os grupos com
+ * os disparos filtrados (grupo sem nenhum disparo casando some) e os
+ * totais para o contador ("N disparos"). Sem filtro ativo, devolve a
+ * lista intacta.
+ */
+export function filtrarDisparos(
+  campanhas: Campanha[],
+  f: FiltrosDisparos,
+  agora: Date = new Date(),
+): { grupos: Campanha[]; totalDisparos: number; totalGeral: number } {
+  const lista = campanhas || [];
+  const totalGeral = lista.reduce((s, c) => s + (c.disparos?.length || 0), 0);
+  if (!filtrosDisparosAtivos(f)) {
+    return { grupos: lista, totalDisparos: totalGeral, totalGeral };
+  }
+  const grupos: Campanha[] = [];
+  let totalDisparos = 0;
+  for (const c of lista) {
+    const dentro = (c.disparos || []).filter((d) =>
+      disparoCorrespondeFiltros(d, c.nome || '', f, agora),
+    );
+    if (dentro.length > 0) {
+      grupos.push({ ...c, disparos: dentro });
+      totalDisparos += dentro.length;
+    }
+  }
+  return { grupos, totalDisparos, totalGeral };
+}
+
+/**
+ * Sessões presentes nos disparos carregados (opções do filtro de
+ * sessão): as quatro conhecidas primeiro, na ordem do painel, e o
+ * restante em ordem alfabética.
+ */
+export function sessoesDosDisparos(campanhas: Campanha[]): string[] {
+  const conhecidas = ['STK-1', 'STK-2', 'STK-3', 'STK-ADM'];
+  const achadas = new Set<string>();
+  for (const c of campanhas || []) {
+    for (const d of c.disparos || []) {
+      const s = (d.instancia || '').trim();
+      if (s) achadas.add(s);
+    }
+  }
+  return [
+    ...conhecidas.filter((s) => achadas.has(s)),
+    ...Array.from(achadas)
+      .filter((s) => !conhecidas.includes(s))
+      .sort(),
+  ];
+}
+
+/**
  * Aviso do novo disparo: dizer QUAL campo obrigatório falta.
  *
  * Antes era "Preencha todos os campos obrigatórios" — quem preenche o
@@ -818,7 +977,10 @@ export function CampanhasConteudo({
   // (Disparo / Nova Tentativa / Remarketing), filtro por status da lista
   // e a vista de nova tentativa (só os disparos parados com falhas).
   const [vistaDisparos, setVistaDisparos] = useState<'lista' | 'nova-tentativa'>('lista');
-  const [filtroStatus, setFiltroStatus] = useState<'todos' | 'rascunho' | 'agendada' | 'running' | 'completed' | 'failed' | 'paused' | 'cancelled'>('todos');
+  // FILTRO COMPLETO (13/12) — tipo/status/sessão/período/busca num
+  // estado só (ver FiltrosDisparos/filtrarDisparos). Substitui o antigo
+  // filtro só por status derivado do grupo.
+  const [filtros, setFiltros] = useState<FiltrosDisparos>(FILTROS_DISPAROS_INICIAL);
   // AJUSTE (08/12) — fluxo próprio de remarketing com escolha de campanha:
   // o diálogo de remarketing (showRemarketingDialog) não usa as abas do
   // Novo Disparo; `somenteRemarketing` esconde a lista de abas do corpo e
@@ -1118,7 +1280,7 @@ export function CampanhasConteudo({
         (campanhasData || []).map(async (campanha: any) => {
           const { data: disparos } = await supabase
             .from('bulk_campaigns')
-            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, por_dia, janela_inicio, janela_fim, entregues, lidos')
+            .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, agendado_para, por_dia, janela_inicio, janela_fim, entregues, lidos, tipo')
             .eq('campanha_id', campanha.id)
             .order('created_at', { ascending: false });
           return { ...campanha, disparos: disparos || [] };
@@ -1128,7 +1290,7 @@ export function CampanhasConteudo({
       // Disparo. Sem este agrupador, existiam no banco e sumiam daqui.
       const { data: avulsos } = await supabase
         .from('bulk_campaigns')
-        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, por_dia, janela_inicio, janela_fim, entregues, lidos')
+        .select('id, name, status, sent, failed, campanha_id, instancia, created_at, error_log, numbers, message, agendado_para, por_dia, janela_inicio, janela_fim, entregues, lidos, tipo')
         .is('campanha_id', null)
         .order('created_at', { ascending: false });
       // FASE 1 (08/12) — a "Disparos Diretos" some da lista (ver
@@ -1254,35 +1416,17 @@ export function CampanhasConteudo({
   }, [logsDisparoId, campanhas, loadDisparoLogs]);
 
 
-  // FASE 1 (08/12) — derivados da organização: lista de nova tentativa,
-  // filtro por status e contagem de grupos por status (para o filtro).
+  // FASE 1 (08/12) — derivados da organização: lista de nova tentativa.
   const novaTentativa = useMemo(() => listarNovaTentativa(campanhas), [campanhas]);
-  // AJUSTE (08/12) — o filtro continua usando a derivação por prioridade
-  // (`statusDoGrupo`): um grupo misto com falhas segue aparecendo no
-  // filtro "Falhou", mesmo sem exibir o badge no cartão.
-  const campanhasFiltradas = useMemo(() => {
-    if (filtroStatus === 'todos') return campanhas;
-    return campanhas.filter(
-      (c) => (statusDoGrupo(c.disparos || []) || c.status) === filtroStatus,
-    );
-  }, [campanhas, filtroStatus]);
-  const contagemPorStatus = useMemo(() => {
-    const cont: Record<string, number> = {
-      todos: campanhas.length,
-      rascunho: 0,
-      agendada: 0,
-      running: 0,
-      completed: 0,
-      failed: 0,
-      paused: 0,
-      cancelled: 0,
-    };
-    for (const c of campanhas) {
-      const s = statusDoGrupo(c.disparos || []) || c.status;
-      if (s in cont) cont[s] += 1;
-    }
-    return cont;
-  }, [campanhas]);
+  // FILTRO COMPLETO (13/12) — a lista exibida sai de `filtrarDisparos`:
+  // grupos com os disparos já filtrados + o total para o contador
+  // ("N disparos"). Sem filtro ativo, é a lista carregada, intacta.
+  const resultadoFiltro = useMemo(
+    () => filtrarDisparos(campanhas, filtros),
+    [campanhas, filtros],
+  );
+  const campanhasFiltradas = resultadoFiltro.grupos;
+  const sessoesFiltro = useMemo(() => sessoesDosDisparos(campanhas), [campanhas]);
 
   // ITEM 8 — abrir o seletor de leads do cadastro
   const abrirEscolherLeads = async () => {
@@ -3342,20 +3486,106 @@ export function CampanhasConteudo({
         </div>
       ) : (
         <>
-          {/* FASE 1 (08/12) — filtro por status: a lista misturava rascunho,
-              em andamento, concluído e falhado sem distinção. */}
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar disparos por status">
-            {FILTROS_STATUS.map((f) => (
-              <Button
-                key={f.valor}
-                size="sm"
-                variant={filtroStatus === f.valor ? 'default' : 'outline'}
-                onClick={() => setFiltroStatus(f.valor)}
-                className={filtroStatus === f.valor ? 'bg-emerald-600 hover:bg-emerald-700' : 'border-gray-600 text-gray-300 hover:text-white'}
-              >
-                {f.rotulo} ({contagemPorStatus[f.valor] ?? 0})
-              </Button>
-            ))}
+          {/* FILTRO COMPLETO (13/12) — tipo, status, sessão, período e
+              busca combinados (AND) no nível do disparo; substitui a
+              fileira de botões só de status da Fase 1. */}
+          <div className="space-y-2" aria-label="Filtros dos disparos">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-gray-400">Tipo</Label>
+                <Select
+                  value={filtros.tipo}
+                  onValueChange={(v) => setFiltros((f) => ({ ...f, tipo: v as FiltrosDisparos['tipo'] }))}
+                >
+                  <SelectTrigger className="w-[170px] bg-gray-800/50 border-gray-700 text-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="todos">Todos os tipos</SelectItem>
+                    <SelectItem value="massa">Em massa</SelectItem>
+                    <SelectItem value="avulso">Avulso</SelectItem>
+                    <SelectItem value="remarketing">Remarketing</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-gray-400">Status</Label>
+                <Select
+                  value={filtros.status}
+                  onValueChange={(v) => setFiltros((f) => ({ ...f, status: v as FiltrosDisparos['status'] }))}
+                >
+                  <SelectTrigger className="w-[170px] bg-gray-800/50 border-gray-700 text-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {FILTROS_STATUS.map((f) => (
+                      <SelectItem key={f.valor} value={f.valor}>
+                        {f.valor === 'todos' ? 'Todos os status' : f.rotulo}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-gray-400">Sessão</Label>
+                <Select
+                  value={filtros.sessao}
+                  onValueChange={(v) => setFiltros((f) => ({ ...f, sessao: v }))}
+                >
+                  <SelectTrigger className="w-[150px] bg-gray-800/50 border-gray-700 text-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="todas">Todas as sessões</SelectItem>
+                    {sessoesFiltro.map((s) => (
+                      <SelectItem key={s} value={s}>{s}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-gray-400">Período</Label>
+                <Select
+                  value={filtros.periodo}
+                  onValueChange={(v) => setFiltros((f) => ({ ...f, periodo: v as FiltrosDisparos['periodo'] }))}
+                >
+                  <SelectTrigger className="w-[180px] bg-gray-800/50 border-gray-700 text-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="tudo">Todo o período</SelectItem>
+                    <SelectItem value="hoje">Hoje</SelectItem>
+                    <SelectItem value="7d">Últimos 7 dias</SelectItem>
+                    <SelectItem value="30d">Últimos 30 dias</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1 flex-1 min-w-[220px]">
+                <Label className="text-xs text-gray-400">Buscar</Label>
+                <Input
+                  value={filtros.busca}
+                  onChange={(e) => setFiltros((f) => ({ ...f, busca: e.target.value }))}
+                  placeholder="Nome do disparo ou da campanha…"
+                  className="bg-gray-800/50 border-gray-700 text-white placeholder:text-gray-500"
+                />
+              </div>
+              {filtrosDisparosAtivos(filtros) && (
+                <Button
+                  variant="outline"
+                  onClick={() => setFiltros(FILTROS_DISPAROS_INICIAL)}
+                  className="border-gray-600 text-gray-300 hover:text-white"
+                >
+                  Limpar filtros
+                </Button>
+              )}
+            </div>
+            <p className="text-sm text-gray-400" aria-live="polite">
+              <b className="text-white">{resultadoFiltro.totalDisparos}</b>{' '}
+              {resultadoFiltro.totalDisparos === 1 ? 'disparo' : 'disparos'}
+              {filtrosDisparosAtivos(filtros) && (
+                <> (de {resultadoFiltro.totalGeral} no total)</>
+              )}
+            </p>
           </div>
 
           <div className="grid gap-4">
@@ -3370,10 +3600,10 @@ export function CampanhasConteudo({
             ) : campanhasFiltradas.length === 0 ? (
               <Card className="bg-gray-800/50 border-gray-700">
                 <CardContent className="flex flex-col items-center justify-center py-12">
-                  <p className="text-gray-400 text-lg">Nenhum grupo com esse status</p>
-                  <p className="text-gray-500 text-sm mt-1">Troque o filtro ou limpe para ver todos os disparos</p>
-                  <Button size="sm" variant="outline" onClick={() => setFiltroStatus('todos')} className="mt-4 border-gray-600 text-gray-300 hover:text-white">
-                    Limpar filtro
+                  <p className="text-gray-400 text-lg">Nenhum disparo com esses filtros</p>
+                  <p className="text-gray-500 text-sm mt-1">Ajuste os filtros ou limpe tudo para ver os disparos</p>
+                  <Button size="sm" variant="outline" onClick={() => setFiltros(FILTROS_DISPAROS_INICIAL)} className="mt-4 border-gray-600 text-gray-300 hover:text-white">
+                    Limpar filtros
                   </Button>
                 </CardContent>
               </Card>

@@ -24,6 +24,7 @@ import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BarChart3, Inbox, History, Settings } from "lucide-react";
 import { BulkSender } from "@/components/features/disparo/bulk-sender";
+import { SucessoPorHorario } from "@/components/features/disparo/sucesso-por-horario";
 import { CampanhasConteudo } from "@/components/features/campanhas/campanhas-conteudo";
 import RelatoriosConteudo from "../marketing/relatorios/page";
 import { ConfiguracoesDisparo } from "@/components/features/disparo/configuracoes-disparo";
@@ -65,7 +66,7 @@ export default function DisparoPage() {
           </TabsTrigger>
         </TabsList>
 
-        {/* 1. Visão Geral — só o Painel de Envios (form removido em 02/11). */}
+        {/* 1. Visão Geral — Painel de Envios + Sucesso por horário (13/12). */}
         <TabsContent value="visao-geral" className="mt-6">
           <section aria-label="Painel de Envios">
             <BulkSender
@@ -75,6 +76,9 @@ export default function DisparoPage() {
               setAba("disparos");
             }}
           />
+          </section>
+          <section aria-label="Sucesso por horário" className="mt-6">
+            <SucessoPorHorario />
           </section>
         </TabsContent>
 
