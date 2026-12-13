@@ -35,6 +35,12 @@
  * taxa 35% → 53% · contatos na fila 5.019 → 0 · pausadas 191.
  */
 
+import {
+  disparoCorrespondeFiltros,
+  filtrosDisparosAtivos,
+  type FiltrosDisparos,
+} from "@/lib/disparo/filtros-disparos";
+
 export interface CampanhaEnvio {
   id?: string;
   name?: string;
@@ -43,6 +49,12 @@ export interface CampanhaEnvio {
   failed?: number | null;
   numbers?: string[] | null;
   createdAt?: string | null;
+  /** campos do filtro da Visão Geral (barra de filtros, 13/12) */
+  tipo?: string | null;
+  instancia?: string | null;
+  created_at?: string | null;
+  /** nome do grupo/campanha-mãe, para a busca casar pelo grupo também */
+  nomeGrupo?: string | null;
 }
 
 export interface ResumoEnvios {
@@ -71,6 +83,63 @@ export interface ResumoEnvios {
 
 /** Status em que a campanha ainda pode enviar: a "fila" de verdade. */
 const STATUS_ATIVOS = ["running", "processing", "agendada", "pending"];
+
+/**
+ * RECORTE DA BARRA DE FILTROS DA VISÃO GERAL (13/12/2026, complemento
+ * pedido pelo João às 11:19) — quais campanhas do Painel entram nos
+ * números com a barra ativa. A regra é a MESMA da aba Disparos
+ * (`disparoCorrespondeFiltros`, de lib/disparo/filtros-disparos): tipo,
+ * status normalizado, sessão, período e busca, em AND. Aqui cada linha
+ * de bulk_campaigns É um disparo (na aba Disparos ela aparece agrupada;
+ * no Painel ela é plana), então o "grupo" da busca é o nome da
+ * campanha-mãe (campanha.nome), quando existe.
+ *
+ * REGRA DE OURO: sem filtro ativo, devolve a lista INTACTA (a mesma
+ * referência) — os números do painel são exatamente os de sempre.
+ */
+export function campanhasDoRecorte<T extends CampanhaEnvio>(
+  campanhas: T[],
+  filtros: FiltrosDisparos,
+  agora: Date = new Date(),
+): T[] {
+  const lista = campanhas || [];
+  if (!filtrosDisparosAtivos(filtros)) return lista;
+  return lista.filter((c) =>
+    disparoCorrespondeFiltros(
+      {
+        tipo: c.tipo,
+        status: c.status,
+        instancia: c.instancia,
+        created_at: c.created_at ?? c.createdAt,
+        name: c.name,
+      },
+      c.nomeGrupo || "",
+      filtros,
+      agora,
+    ),
+  );
+}
+
+/**
+ * Pares (campanha, telefone) "sem WhatsApp" DENTRO do recorte: a
+ * consulta de pares do Painel já traz o campaign_id embutido na chave
+ * "campaign_id|telefone" — basta contar os pares cuja campanha está
+ * no conjunto. `idsRecorte === null` = sem recorte (conta todos, o
+ * comportamento de sempre).
+ */
+export function contarSemWhatsApp(
+  pares: ReadonlySet<string>,
+  idsRecorte: ReadonlySet<string> | null,
+): number {
+  if (!idsRecorte) return pares.size;
+  let total = 0;
+  pares.forEach((chave) => {
+    const sep = chave.indexOf("|");
+    const campaignId = sep === -1 ? chave : chave.slice(0, sep);
+    if (idsRecorte.has(campaignId)) total++;
+  });
+  return total;
+}
 
 export function resumoEnvios(
   campanhas: CampanhaEnvio[],

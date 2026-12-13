@@ -65,6 +65,9 @@ export interface MensagemFioHorario {
   remetente?: string | null;
   origem?: string | null;
   created_at?: string | null;
+  /** campanha do disparo âncora (migration 113) — usado pelo recorte
+   *  da Visão Geral para só contar respostas dos disparos filtrados */
+  campaign_id?: string | null;
 }
 
 export interface LinhaHorario {
@@ -195,9 +198,16 @@ function classificarPares(logs: LogDisparoHorario[]): Map<string, ParContato> {
 /**
  * Respostas atribuídas por hora do envio âncora (ver cabeçalho):
  * devolve o mapa hora → nº de respostas e o total.
+ *
+ * RECORTE (complemento 13/12): com `campanhasPermitidas`, só conta a
+ * resposta cuja ÂNCORA pertence ao conjunto — mas a âncora de fora do
+ * conjunto continua OCUPANDO o lugar de âncora: a resposta do cliente
+ * foi para aquele disparo, não para um disparo anterior do conjunto
+ * (sem o conjunto, toda âncora conta — comportamento original).
  */
 export function atribuirRespostas(
   mensagens: MensagemFioHorario[],
+  campanhasPermitidas?: ReadonlySet<string>,
 ): { porHora: Map<number, number>; total: number } {
   const porTelefone = new Map<string, MensagemFioHorario[]>();
   for (const m of mensagens || []) {
@@ -213,15 +223,19 @@ export function atribuirRespostas(
       String(a.created_at).localeCompare(String(b.created_at)),
     );
     let ancora: MensagemFioHorario | null = null;
+    let ancoraConta = false;
     for (const m of ordenadas) {
       if (m.origem === "disparo") {
         ancora = m;
+        ancoraConta =
+          !campanhasPermitidas ||
+          (m.campaign_id != null && campanhasPermitidas.has(m.campaign_id));
         continue;
       }
       if (m.remetente !== "cliente" || !ancora) continue;
       const delta =
         new Date(m.created_at!).getTime() - new Date(ancora.created_at!).getTime();
-      if (delta >= 0 && delta <= JANELA_RESPOSTA_MS) {
+      if (ancoraConta && delta >= 0 && delta <= JANELA_RESPOSTA_MS) {
         const hora = horaEmSaoPaulo(ancora.created_at);
         if (hora !== null) {
           porHora.set(hora, (porHora.get(hora) || 0) + 1);
@@ -231,6 +245,7 @@ export function atribuirRespostas(
       // Consumida ou vencida: a próxima resposta precisa de uma nova
       // âncora (um cliente falando duas vezes seguidas conta uma).
       ancora = null;
+      ancoraConta = false;
     }
   }
   return { porHora, total };
@@ -241,9 +256,69 @@ export function volumeMinimoMelhorHora(totalEnviados: number): number {
   return Math.max(10, Math.ceil(totalEnviados * 0.05));
 }
 
+/**
+ * CONTROLES DE EXIBIÇÃO DO BLOCO (13/12/2026, complemento pedido pelo
+ * João às 11:19: "ordenar as horas e filtrar por taxa de sucesso,
+ * quantidades e etc"). ORDENAÇÃO e CORTE abaixo são SÓ de exibição:
+ * operam sobre as linhas já agregadas e NÃO mudam o `melhorHora` —
+ * a estrela continua vindo do critério documentado no cabeçalho
+ * deste arquivo, calculado sobre o conjunto inteiro que a rota
+ * devolveu (já recortado pela barra de filtros da Visão Geral).
+ */
+export type OrdenacaoHorario = "hora" | "sucesso" | "enviados" | "respostas";
+
+export interface CorteHorario {
+  /** taxa de sucesso mínima (%), 0 = sem corte */
+  sucessoMin: number;
+  /** enviados mínimos, 0 = sem corte */
+  enviosMin: number;
+}
+
+export const CORTE_HORARIO_INICIAL: CorteHorario = { sucessoMin: 0, enviosMin: 0 };
+
+/**
+ * Ordena as linhas para exibição. 'hora' (padrão) é a ordem cronológica
+ * que a agregação já devolve. Nos demais critérios o maior vem primeiro
+ * e o desempate é pela hora (estável e previsível). Não muta a entrada.
+ */
+export function ordenarLinhasHorario(
+  linhas: LinhaHorario[],
+  ordenacao: OrdenacaoHorario,
+): LinhaHorario[] {
+  const copia = [...(linhas || [])];
+  if (ordenacao === "sucesso") {
+    copia.sort((a, b) => b.taxaSucesso - a.taxaSucesso || a.hora - b.hora);
+  } else if (ordenacao === "enviados") {
+    copia.sort((a, b) => b.enviados - a.enviados || a.hora - b.hora);
+  } else if (ordenacao === "respostas") {
+    copia.sort((a, b) => b.respostas - a.respostas || a.hora - b.hora);
+  } else {
+    copia.sort((a, b) => a.hora - b.hora);
+  }
+  return copia;
+}
+
+/**
+ * Corte de exibição: esconde as horas abaixo do sucesso mínimo OU
+ * abaixo do mínimo de enviados (os dois cortes combinam em AND).
+ * Devolve também quantas ficaram escondidas, para a tela avisar.
+ * NÃO mexe no melhorHora (ver cabeçalho da seção).
+ */
+export function aplicarCorteHorario(
+  linhas: LinhaHorario[],
+  corte: CorteHorario,
+): { visiveis: LinhaHorario[]; escondidas: number } {
+  const lista = linhas || [];
+  const visiveis = lista.filter(
+    (l) => l.taxaSucesso >= corte.sucessoMin && l.enviados >= corte.enviosMin,
+  );
+  return { visiveis, escondidas: lista.length - visiveis.length };
+}
+
 export function agregarSucessoPorHorario(
   logs: LogDisparoHorario[],
   mensagens: MensagemFioHorario[],
+  opcoes?: { campanhasPermitidas?: ReadonlySet<string> },
 ): ResultadoSucessoHorario {
   const pares = classificarPares(logs || []);
   const porHora = new Map<
@@ -276,7 +351,7 @@ export function agregarSucessoPorHorario(
     porHora.set(hora, acc);
   }
 
-  const resp = atribuirRespostas(mensagens || []);
+  const resp = atribuirRespostas(mensagens || [], opcoes?.campanhasPermitidas);
   const horas = new Set<number>([...Array.from(porHora.keys()), ...Array.from(resp.porHora.keys())]);
   const linhas: LinhaHorario[] = Array.from(horas)
     .sort((a, b) => a - b)

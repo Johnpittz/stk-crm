@@ -25,7 +25,12 @@ import {
   PhoneOff,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { resumoEnvios } from "./resumo-envios";
+import { resumoEnvios, campanhasDoRecorte, contarSemWhatsApp } from "./resumo-envios";
+import {
+  filtrosDisparosAtivos,
+  sessoesDosDisparosFlat,
+  type FiltrosDisparos,
+} from "@/lib/disparo/filtros-disparos";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CampanhasConteudo } from "@/components/features/campanhas/campanhas-conteudo";
 
@@ -108,7 +113,24 @@ function rotuloTipo(tipo?: string | null, comCampanha?: boolean) {
   return { texto: "Campanha", estilo: "bg-blue-500/15 text-blue-300 border-blue-500/30" };
 }
 
-export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenasPainel?: boolean; onRetomarRascunho?: (id: string) => void }) {
+export function BulkSender({
+  apenasPainel = false,
+  onRetomarRascunho,
+  filtros,
+  onSessoesChange,
+}: {
+  apenasPainel?: boolean;
+  onRetomarRascunho?: (id: string) => void;
+  /**
+   * BARRA DE FILTROS DA VISÃO GERAL (13/12/2026, complemento) — quando
+   * a página passa os filtros, TODOS os números deste painel (cartões,
+   * fila, pausadas) e a Atividade recente valem só para o recorte.
+   * Sem a prop, o painel é exatamente o de sempre.
+   */
+  filtros?: FiltrosDisparos;
+  /** Avisa a página quais sessões existem (opções da barra de filtros). */
+  onSessoesChange?: (sessoes: string[]) => void;
+}) {
   // 19/10 (pedido do João) — as 3 opções de disparo NA TELA: Avulso é o
   // form daqui; Em Massa/Remarketing embutem o mesmo formulário do
   // "Novo Disparo" (sem modal), já na aba certa.
@@ -299,13 +321,24 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
     fetchCampaigns();
   }, [fetchCampaigns]);
 
+  // Barra de filtros da Visão Geral: as opções de SESSÃO são as
+  // sessões presentes nestas campanhas (a página monta a barra).
+  useEffect(() => {
+    if (onSessoesChange) onSessoesChange(sessoesDosDisparosFlat(campaigns));
+  }, [campaigns, onSessoesChange]);
+
   // 12/12/2026 (correção do Painel de Envios) — pares (campanha,
   // telefone) "sem WhatsApp" vindos de disparo_logs (status='err' +
   // step_type='check'): é o que separa problema de LISTA de problema
   // de ENVIO nos indicadores. Consulta leve e paginada (só as duas
   // colunas de identificação); se falhar, o painel degrada para os
   // contadores das campanhas (semWhatsApp fica 0).
-  const [semWhatsApp, setSemWhatsApp] = useState(0);
+  // 13/12/2026 (complemento) — guarda o CONJUNTO de pares (a chave já
+  // traz o campaign_id): com a barra de filtros da Visão Geral ativa,
+  // o painel conta só os pares das campanhas do recorte
+  // (`contarSemWhatsApp`); sem filtro, é o tamanho do conjunto — o
+  // número de sempre.
+  const [paresSemWhatsApp, setParesSemWhatsApp] = useState<ReadonlySet<string>>(new Set());
   const fetchSemWhatsApp = useCallback(async () => {
     try {
       const pares = new Set<string>();
@@ -325,7 +358,7 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
         }
         if (data.length < pagina) break;
       }
-      setSemWhatsApp(pares.size);
+      setParesSemWhatsApp(pares);
     } catch {
       // sem os logs, os KPIs usam só as colunas das campanhas
     }
@@ -870,14 +903,34 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
 
           <ScrollArea className="flex-1 min-h-0">
             {(() => {
-              const r = resumoEnvios(campaigns, semWhatsApp);
+              // BARRA DE FILTROS DA VISÃO GERAL (13/12, complemento):
+              // com filtro ativo, cartões, fila, pausadas, rascunhos e
+              // Atividade recente valem só para o recorte — e os pares
+              // "sem WhatsApp" contam só nas campanhas do recorte.
+              // Sem filtro ativo, `visiveis` é a lista inteira e
+              // `idsRecorte` é null: os números são EXATAMENTE os de
+              // sempre (regressão zero, travada em teste).
+              const filtrosAtivos = !!filtros && filtrosDisparosAtivos(filtros);
+              const visiveis: Campaign[] = filtros
+                ? campanhasDoRecorte(
+                    campaigns.map((c) => ({ ...c, nomeGrupo: c.campanha?.nome || "" })),
+                    filtros,
+                  )
+                : campaigns;
+              const idsRecorte = filtrosAtivos
+                ? new Set(visiveis.map((c) => c.id))
+                : null;
+              const r = resumoEnvios(
+                visiveis,
+                contarSemWhatsApp(paresSemWhatsApp, idsRecorte),
+              );
               // 21/10 — "não gravou no sistema": o painel só sumava os
               // agregados e NINGUÉM VIA o disparo feito. Atividade recente.
-              const recentes = [...campaigns]
+              const recentes = [...visiveis]
                 .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
                 .slice(0, 6);
-              const pendentes = campaigns.filter((c) => c.status === "pending" || c.status === "rascunho");
-              const ultimaAtividade = campaigns
+              const pendentes = visiveis.filter((c) => c.status === "pending" || c.status === "rascunho");
+              const ultimaAtividade = visiveis
                 .map((c) => c.createdAt)
                 .filter((d) => !!d && !Number.isNaN(new Date(d).getTime()))
                 .sort()
@@ -988,12 +1041,29 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
                   </div>
 
                   {/* Atividade recente (21/10): cada disparo visível com
-                      nome, hora, status, enviados e falhas */}
-                  {recentes.length > 0 && (
+                      nome, hora, status, enviados e falhas.
+                      13/12 (complemento): com a barra de filtros ativa,
+                      só os disparos do recorte, com contador e estado
+                      vazio amigável. */}
+                  {(recentes.length > 0 || filtrosAtivos) && (
                     <div>
                       <p className="text-xs text-white/40 mb-2">
                         Atividade recente
+                        {filtrosAtivos && (
+                          <>
+                            {" "}— <b className="text-white/70">{visiveis.length}</b> de{" "}
+                            {campaigns.length}{" "}
+                            {campaigns.length === 1 ? "disparo" : "disparos"} no recorte
+                          </>
+                        )}
                       </p>
+                      {recentes.length === 0 ? (
+                        <p className="text-sm text-white/40 py-2">
+                          Nenhum disparo com esses filtros — ajuste a barra
+                          acima ou limpe os filtros para ver a atividade de
+                          sempre.
+                        </p>
+                      ) : (
                       <div className="space-y-1.5">
                         {recentes.map((c) => {
                           const origem = rotuloTipo(c.tipo, !!c.campanha_id);
@@ -1186,17 +1256,17 @@ export function BulkSender({ apenasPainel = false, onRetomarRascunho }: { apenas
                           );
                         })}
                       </div>
+                      )}
                     </div>
                   )}
-
-                  
 
                   {r.totalCampanhas === 0 && (
                     <div className="flex flex-col items-center justify-center h-40 text-white/30">
                       <FileText className="h-8 w-8 mb-2 opacity-40" />
                       <p className="text-sm">
-                        Nenhum disparo ainda — os números aparecem aqui depois da
-                        primeira campanha
+                        {filtrosAtivos && campaigns.length > 0
+                          ? "Nenhum disparo com esses filtros — os números voltam ao limpar a barra acima"
+                          : "Nenhum disparo ainda — os números aparecem aqui depois da primeira campanha"}
                       </p>
                     </div>
                   )}

@@ -20,6 +20,54 @@ import { prepararPassosDoFluxo, montarNumbers, extrairTelefones, limparBase64 } 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import * as XLSX from 'xlsx';
 
+// FILTROS DOS DISPAROS (13/12/2026) — a lógica pura (status, tipo,
+// período, busca, sessões) mora em lib/disparo/filtros-disparos.ts,
+// compartilhada com a barra de filtros da Visão Geral do /disparo.
+// Importada para uso interno e REEXPORTADA para não quebrar quem já
+// importava daqui (testes e telas).
+import {
+  normalizarStatusDisparo,
+  statusDoGrupo,
+  statusDoCartao,
+  FILTROS_STATUS,
+  tipoDoDisparo,
+  filtrosDisparosAtivos,
+  textoBuscaDisparo,
+  diaEmSaoPaulo,
+  disparoNoPeriodo,
+  disparoCorrespondeFiltros,
+  filtrarDisparos,
+  sessoesDosDisparos,
+  FILTROS_DISPAROS_INICIAL,
+} from '@/lib/disparo/filtros-disparos';
+import type {
+  StatusDisparo,
+  FiltrosDisparos,
+  TipoFiltroDisparo,
+  PeriodoFiltroDisparo,
+} from '@/lib/disparo/filtros-disparos';
+export {
+  normalizarStatusDisparo,
+  statusDoGrupo,
+  statusDoCartao,
+  FILTROS_STATUS,
+  tipoDoDisparo,
+  filtrosDisparosAtivos,
+  textoBuscaDisparo,
+  diaEmSaoPaulo,
+  disparoNoPeriodo,
+  disparoCorrespondeFiltros,
+  filtrarDisparos,
+  sessoesDosDisparos,
+  FILTROS_DISPAROS_INICIAL,
+} from '@/lib/disparo/filtros-disparos';
+export type {
+  StatusDisparo,
+  FiltrosDisparos,
+  TipoFiltroDisparo,
+  PeriodoFiltroDisparo,
+} from '@/lib/disparo/filtros-disparos';
+
 interface Campanha {
   id: string;
   nome: string;
@@ -206,76 +254,6 @@ export function getCampanhaStats(campanha: Campanha): CampanhaStats {
     totalLidos: disparos.reduce((sum, d) => sum + (d.lidos || 0), 0),
     totalFalhas: disparos.reduce((sum, d) => sum + (d.failed || 0), 0)
   };
-}
-
-/**
- * Normaliza o status de um disparo para o vocabulário único do filtro e
- * do badge (os valores crus variam: 'processing', 'pausado', 'concluido',
- * 'pendente'...). Status desconhecido retorna null e é ignorado.
- */
-export type StatusDisparo =
-  | 'running'
-  | 'failed'
-  | 'paused'
-  | 'rascunho'
-  | 'agendada'
-  | 'completed'
-  | 'cancelled';
-
-export function normalizarStatusDisparo(status?: string): StatusDisparo | null {
-  const s = status || '';
-  if (['running', 'processing'].includes(s)) return 'running';
-  if (['agendada', 'agendado'].includes(s)) return 'agendada';
-  if (s === 'failed') return 'failed';
-  if (['paused', 'pausado'].includes(s)) return 'paused';
-  if (['rascunho', 'pending', 'pendente'].includes(s)) return 'rascunho';
-  if (['completed', 'concluido', 'enviado'].includes(s)) return 'completed';
-  if (['cancelled', 'cancelado'].includes(s)) return 'cancelled';
-  return null;
-}
-
-/**
- * FASE 1 (08/12) — status do GRUPO para o filtro e as contagens, a partir
- * dos disparos, com prioridade para o que precisa de atenção: rodando >
- * falhou > pausado > agendada > rascunho > concluído > cancelado. O filtro usa essa
- * derivação para continuar encontrando os grupos com falhas, mesmo quando
- * o cartão não exibe badge (ver `statusDoCartao`). Grupo vazio retorna
- * null — o filtro usa o status da campanha.
- */
-export function statusDoGrupo(
-  disparos: Array<{ status?: string }>,
-): StatusDisparo | null {
-  const lista = disparos || [];
-  if (lista.length === 0) return null;
-  const norm = lista.map((d) => normalizarStatusDisparo(d.status));
-  const tem = (s: StatusDisparo) => norm.includes(s);
-  if (tem('running')) return 'running';
-  if (tem('failed')) return 'failed';
-  if (tem('paused')) return 'paused';
-  if (tem('agendada')) return 'agendada';
-  if (tem('rascunho')) return 'rascunho';
-  if (tem('completed')) return 'completed';
-  if (tem('cancelled')) return 'cancelled';
-  return null;
-}
-
-/**
- * AJUSTE (08/12, pedido do João) — badge do cartão: SÓ aparece quando
- * TODOS os disparos do grupo compartilham o mesmo status. Grupo misto
- * (ex.: concluídos + falhados + pausados, como os avulsos hoje) não mostra
- * badge — o status de cada disparo continua na tabela do detalhe, que é
- * onde ele pertence. Grupo vazio mantém o fallback para o status da campanha.
- */
-export function statusDoCartao(disparos: Array<{ status?: string }>, fallback: string): string | null {
-  const lista = disparos || [];
-  if (lista.length === 0) return fallback;
-  const unicos = new Set<string>();
-  for (const d of lista) {
-    const n = normalizarStatusDisparo(d.status);
-    if (n) unicos.add(n);
-  }
-  if (unicos.size === 1) return Array.from(unicos)[0];
-  return null;
 }
 
 /**
@@ -752,176 +730,11 @@ export function organizarCampanhas(
   ];
 }
 
-/** FASE 1 (08/12) — filtro por status da lista de Disparos. */
-export const FILTROS_STATUS = [
-  { valor: 'todos', rotulo: 'Todos' },
-  { valor: 'rascunho', rotulo: 'Rascunho' },
-  { valor: 'agendada', rotulo: 'Agendada' },
-  { valor: 'running', rotulo: 'Em andamento' },
-  { valor: 'completed', rotulo: 'Concluído' },
-  { valor: 'failed', rotulo: 'Falhou' },
-  { valor: 'paused', rotulo: 'Pausado' },
-  { valor: 'cancelled', rotulo: 'Cancelado' },
-] as const;
 
-/**
- * FILTRO COMPLETO DOS DISPAROS (13/12/2026, pedido do João) — a lista
- * misturava massa, avulso e remarketing de qualquer sessão e época, e o
- * único filtro era o status (derivado por GRUPO). A barra nova filtra
- * por TIPO, STATUS, SESSÃO, PERÍODO e BUSCA, combinados (AND) e no
- * nível do DISPARO — é ele que tem tipo, sessão e data de criação:
- * um grupo aparece quando pelo menos um disparo dele casa com tudo, e
- * o detalhe do grupo mostra só os disparos que casaram. Sem nenhum
- * filtro ativo, a lista é exatamente a de antes (inclusive os grupos
- * sem disparos). Funções puras, testáveis.
- */
-export type TipoFiltroDisparo = 'massa' | 'avulso' | 'remarketing';
-export type PeriodoFiltroDisparo = 'hoje' | '7d' | '30d' | 'tudo';
 
-export interface FiltrosDisparos {
-  tipo: 'todos' | TipoFiltroDisparo;
-  status: 'todos' | StatusDisparo;
-  /** 'todas' ou o valor cru de bulk_campaigns.instancia */
-  sessao: string;
-  periodo: PeriodoFiltroDisparo;
-  busca: string;
-}
-
-export const FILTROS_DISPAROS_INICIAL: FiltrosDisparos = {
-  tipo: 'todos',
-  status: 'todos',
-  sessao: 'todas',
-  periodo: 'tudo',
-  busca: '',
-};
-
-/**
- * Tipo REAL do disparo (bulk_campaigns.tipo): 'massa' e 'remarketing'
- * se preservam; 'avulso', ausente (linhas antigas) ou desconhecido
- * viram 'avulso' — a convenção da tela e o DEFAULT da coluna no banco.
- */
-export function tipoDoDisparo(disparo: { tipo?: string | null }): TipoFiltroDisparo {
-  if (disparo?.tipo === 'massa' || disparo?.tipo === 'remarketing') return disparo.tipo;
-  return 'avulso';
-}
-
-export function filtrosDisparosAtivos(f: FiltrosDisparos): boolean {
-  return (
-    f.tipo !== 'todos' ||
-    f.status !== 'todos' ||
-    f.sessao !== 'todas' ||
-    f.periodo !== 'tudo' ||
-    f.busca.trim() !== ''
-  );
-}
-
-/** Texto comparável da busca: minúsculas e sem acentos ("Promoção" ~ "promocao"). */
-export function textoBuscaDisparo(s?: string | null): string {
-  return (s || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
-
-/** Dia civil (AAAA-MM-DD) em America/Sao_Paulo — o "hoje" do operador. */
-export function diaEmSaoPaulo(d: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Sao_Paulo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
-}
-
-/**
- * O disparo entra no período? 'hoje' = mesmo dia civil de SP; '7d'/'30d'
- * = janela corrida para trás a partir de agora; 'tudo' = sempre.
- */
-export function disparoNoPeriodo(
-  criadoEm: string | null | undefined,
-  periodo: PeriodoFiltroDisparo,
-  agora: Date,
-): boolean {
-  if (periodo === 'tudo') return true;
-  const t = new Date(criadoEm || '').getTime();
-  if (Number.isNaN(t)) return false;
-  if (periodo === 'hoje') return diaEmSaoPaulo(new Date(t)) === diaEmSaoPaulo(agora);
-  const dias = periodo === '7d' ? 7 : 30;
-  return t >= agora.getTime() - dias * 24 * 60 * 60 * 1000;
-}
-
-/** Um disparo casa com TODOS os filtros ativos (AND)? */
-export function disparoCorrespondeFiltros(
-  disparo: Disparo,
-  nomeGrupo: string,
-  f: FiltrosDisparos,
-  agora: Date,
-): boolean {
-  if (f.tipo !== 'todos' && tipoDoDisparo(disparo) !== f.tipo) return false;
-  if (f.status !== 'todos' && normalizarStatusDisparo(disparo.status) !== f.status) return false;
-  if (f.sessao !== 'todas' && (disparo.instancia || '') !== f.sessao) return false;
-  if (!disparoNoPeriodo(disparo.created_at, f.periodo, agora)) return false;
-  const busca = textoBuscaDisparo(f.busca.trim());
-  if (busca) {
-    const noNome = textoBuscaDisparo(disparo.name).includes(busca);
-    const noGrupo = textoBuscaDisparo(nomeGrupo).includes(busca);
-    if (!noNome && !noGrupo) return false;
-  }
-  return true;
-}
-
-/**
- * Aplica os filtros sobre a lista já carregada: devolve os grupos com
- * os disparos filtrados (grupo sem nenhum disparo casando some) e os
- * totais para o contador ("N disparos"). Sem filtro ativo, devolve a
- * lista intacta.
- */
-export function filtrarDisparos(
-  campanhas: Campanha[],
-  f: FiltrosDisparos,
-  agora: Date = new Date(),
-): { grupos: Campanha[]; totalDisparos: number; totalGeral: number } {
-  const lista = campanhas || [];
-  const totalGeral = lista.reduce((s, c) => s + (c.disparos?.length || 0), 0);
-  if (!filtrosDisparosAtivos(f)) {
-    return { grupos: lista, totalDisparos: totalGeral, totalGeral };
-  }
-  const grupos: Campanha[] = [];
-  let totalDisparos = 0;
-  for (const c of lista) {
-    const dentro = (c.disparos || []).filter((d) =>
-      disparoCorrespondeFiltros(d, c.nome || '', f, agora),
-    );
-    if (dentro.length > 0) {
-      grupos.push({ ...c, disparos: dentro });
-      totalDisparos += dentro.length;
-    }
-  }
-  return { grupos, totalDisparos, totalGeral };
-}
-
-/**
- * Sessões presentes nos disparos carregados (opções do filtro de
- * sessão): as quatro conhecidas primeiro, na ordem do painel, e o
- * restante em ordem alfabética.
- */
-export function sessoesDosDisparos(campanhas: Campanha[]): string[] {
-  const conhecidas = ['STK-1', 'STK-2', 'STK-3', 'STK-ADM'];
-  const achadas = new Set<string>();
-  for (const c of campanhas || []) {
-    for (const d of c.disparos || []) {
-      const s = (d.instancia || '').trim();
-      if (s) achadas.add(s);
-    }
-  }
-  return [
-    ...conhecidas.filter((s) => achadas.has(s)),
-    ...Array.from(achadas)
-      .filter((s) => !conhecidas.includes(s))
-      .sort(),
-  ];
-}
-
+// (13/12/2026) A lógica pura de status/filtros dos disparos mudou para
+// lib/disparo/filtros-disparos.ts (módulo compartilhado com a Visão Geral
+// do /disparo) e é reexportada logo acima dos imports deste arquivo.
 /**
  * Aviso do novo disparo: dizer QUAL campo obrigatório falta.
  *
