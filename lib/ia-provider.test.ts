@@ -315,4 +315,20 @@ describe('provedorVision - quem le a fatura com imagem (Fase A)', () => {
     vi.stubEnv('GEMINI_API_KEY', '')
     expect(() => provedorVision(process.env)).toThrow()
   })
+
+  it('IA_PROVIDER=gemini vence mesmo com a chave MIMO (inválida) presente — migração 13/12/2026', () => {
+    vi.stubEnv('IA_PROVIDER', 'gemini')
+    vi.stubEnv('XIAOMI_API_KEY', 'x')
+    vi.stubEnv('XIAOMI_BASE_URL', 'https://mimo.test')
+    vi.stubEnv('GEMINI_API_KEY', 'g')
+    expect(provedorVision(process.env)).toBe('gemini')
+  })
+
+  it('IA_PROVIDER=mimo explícito também vale para a visão', () => {
+    vi.stubEnv('IA_PROVIDER', 'mimo')
+    vi.stubEnv('XIAOMI_API_KEY', '')
+    vi.stubEnv('XIAOMI_BASE_URL', '')
+    vi.stubEnv('GEMINI_API_KEY', 'g')
+    expect(provedorVision(process.env)).toBe('mimo')
+  })
 })

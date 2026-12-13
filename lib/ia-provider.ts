@@ -43,8 +43,13 @@ export function provedorIA(env: Env = process.env): ProvedorIA {
 
 /** Provedor de VISÃO (leitura de fatura): MIMO se houver chave, senão
  * Gemini, senão lança. A produção pode ter só uma das duas — a leitura da
- * conta não pode morrer por isso (Fase A, 18/10). */
+ * conta não pode morrer por isso (Fase A, 18/10).
+ * 13/12/2026 (migração p/ Gemini): o override explícito IA_PROVIDER vale
+ * TAMBÉM para a visão — sem isso, migrar o texto para o Gemini manteria a
+ * leitura por foto presa na chave MIMO inválida que continua na Vercel. */
 export function provedorVision(env: Env = process.env): ProvedorIA {
+  const explicito = valor(env, 'IA_PROVIDER').toLowerCase()
+  if (explicito === 'mimo' || explicito === 'gemini') return explicito
   if (valor(env, 'XIAOMI_API_KEY') && valor(env, 'XIAOMI_BASE_URL')) return 'mimo'
   if (valor(env, 'GEMINI_API_KEY')) return 'gemini'
   throw new Error('Nenhuma chave de IA no ambiente (mimo nem gemini)')
@@ -253,7 +258,11 @@ async function chamarGemini(prompt: string, env: Env): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.7, maxOutputTokens: 800 },
+      // 13/12/2026: 800 tokens cortava o JSON de leituras grandes (GFAT
+      // tem ~28 campos + itens) e o gemini-2.5-flash ainda gasta tokens
+      // de raciocínio dentro do mesmo teto — 2048 dá folga real.
+      // Temperatura 0.4: leitura de fatura é extração, não criação.
+      generationConfig: { temperature: 0.4, maxOutputTokens: 2048 },
     }),
   })
 
