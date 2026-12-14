@@ -45,10 +45,17 @@ import {
   paraNumeroGfat,
   validarGfat,
 } from "@/lib/gfat/validar";
-import { STATUS_PROTOCOLO, type GfatAnalise } from "@/lib/gfat/tipos";
+import { STATUS_PROTOCOLO, type AjusteGfat, type GfatAnalise } from "@/lib/gfat/tipos";
 import type { FaturaGfat } from "@/lib/gfat/fatura";
 import { montarRelatorio } from "@/lib/gfat/relatorio";
 import { gerarRelatorioPdf } from "@/lib/gfat/relatorio-pdf";
+import {
+  classificarLote,
+  montarAnaliseDeLeitura,
+  segmentoDaClasse,
+  type ItemLote,
+} from "@/lib/gfat/lote";
+import { montarEvolucao } from "@/lib/gfat/evolucao";
 import type { SinalGfat } from "@/lib/gfat/analisar";
 
 interface Props {
@@ -573,19 +580,9 @@ function TabelaAjustes({ analise }: { analise: GfatAnalise }) {
 }
 
 /** Segmento sugerido a partir da classe/subclasse lida da fatura. */
-function segmentoDaClasse(classe: string | null): string {
-  const t = (classe ?? "").toLowerCase();
-  if (t.includes("rural")) return "rural";
-  if (t.includes("industrial")) return "industrial";
-  if (t.includes("residencial")) return "residencial";
-  if (t.includes("poder público") || t.includes("poder publico")) return "poder_publico";
-  if (t.includes("filantr")) return "filantropico";
-  if (t.includes("condom")) return "condominio";
-  return "comercial";
-}
-
 export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
   const analisesRegs = registros.filter((r) => ehAnaliseGfat(r.dados));
+  const gruposEvolucao = montarEvolucao(analisesRegs.map((r) => analiseDeDados(r.dados)));
   const faturasBase = registros.filter((r) => !ehAnaliseGfat(r.dados));
   const custoSugerido = custoMedioFaturasBase(faturasBase.map((r) => r.dados?.valor));
 
@@ -601,6 +598,13 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
   const [sinais, setSinais] = useState<SinalGfat[]>([]);
   const [lendoFatura, setLendoFatura] = useState(false);
   const [erroLeitura, setErroLeitura] = useState<string | null>(null);
+  // Lote (várias faturas): progresso da leitura sequencial, itens em
+  // revisão aguardando o "salvar", falhas individuais e salvamento.
+  const [progressoLote, setProgressoLote] = useState<{ atual: number; total: number } | null>(null);
+  const [lote, setLote] = useState<ItemLote[] | null>(null);
+  const [falhasLote, setFalhasLote] = useState<string[]>([]);
+  const [salvandoLote, setSalvandoLote] = useState(false);
+  const [salvosLote, setSalvosLote] = useState<number | null>(null);
   const inputFaturaRef = useRef<HTMLInputElement>(null);
 
   function abrirNova() {
@@ -638,6 +642,31 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
    * viram linhas; sinais viram conferências sugeridas) e o usuário
    * confirma antes de salvar.
    */
+  /** UMA leitura na rota própria do GFAT (usada pelo fluxo único e pelo lote). */
+  async function lerUmaFatura(file: File) {
+    const {
+      data: { session },
+    } = await createClient().auth.getSession();
+    const token = session?.access_token;
+    if (!token) throw new Error("Sessão expirada. Entre de novo.");
+    const fd = new FormData();
+    fd.append("arquivo", file);
+    const res = await fetch(`/api/clientes/${clienteId}/gfat`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: fd,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(json?.error || "Não consegui ler a fatura — tente de novo.");
+    }
+    return json as {
+      fatura: FaturaGfat;
+      ajustes?: unknown;
+      sinais?: SinalGfat[];
+    };
+  }
+
   async function lerFatura(file: File) {
     if (!clienteId) {
       setErroLeitura("Cliente não identificado — a leitura da fatura não está disponível aqui.");
@@ -646,22 +675,7 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
     setLendoFatura(true);
     setErroLeitura(null);
     try {
-      const {
-        data: { session },
-      } = await createClient().auth.getSession();
-      const token = session?.access_token;
-      if (!token) throw new Error("Sessão expirada. Entre de novo.");
-      const fd = new FormData();
-      fd.append("arquivo", file);
-      const res = await fetch(`/api/clientes/${clienteId}/gfat`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        throw new Error(json?.error || "Não consegui ler a fatura — tente de novo.");
-      }
+      const json = await lerUmaFatura(file);
       const fatura = json.fatura as FaturaGfat;
       setLeituraAtual(fatura);
       const ajustesLidos = (Array.isArray(json.ajustes) ? json.ajustes : []) as {
@@ -722,6 +736,69 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
       );
     } finally {
       setLendoFatura(false);
+    }
+  }
+
+  /**
+   * Lote: lê vários arquivos em sequência (um POST por arquivo na
+   * mesma rota), classifica contra o que já está salvo e abre a
+   * revisão — nada é salvo até o "Salvar selecionadas".
+   */
+  async function lerLote(files: File[]) {
+    if (!clienteId) {
+      setErroLeitura("Cliente não identificado — a leitura da fatura não está disponível aqui.");
+      return;
+    }
+    setErroLeitura(null);
+    setSalvosLote(null);
+    setFalhasLote([]);
+    setLote(null);
+    const lidos: { fatura: FaturaGfat; ajustes: AjusteGfat[] }[] = [];
+    const falhas: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      setProgressoLote({ atual: i + 1, total: files.length });
+      try {
+        const json = await lerUmaFatura(files[i]);
+        const ajustes = (Array.isArray(json.ajustes) ? json.ajustes : []) as AjusteGfat[];
+        lidos.push({ fatura: json.fatura, ajustes });
+      } catch (e) {
+        falhas.push(`${files[i].name}: ${(e as Error)?.message || "não consegui ler"}`);
+      }
+    }
+    setProgressoLote(null);
+    setFalhasLote(falhas);
+    if (lidos.length > 0) {
+      const existentes = analisesRegs.map((r) => analiseDeDados(r.dados));
+      setLote(classificarLote(lidos, existentes));
+    } else if (falhas.length > 0) {
+      setErroLeitura("Nenhuma fatura do lote pôde ser lida.");
+    }
+  }
+
+  function alternarItemLote(indice: number) {
+    setLote((atual) =>
+      atual
+        ? atual.map((item, i) => (i === indice ? { ...item, selecionado: !item.selecionado } : item))
+        : atual,
+    );
+  }
+
+  /** Salva as análises selecionadas do lote, uma por mês. */
+  async function salvarLote() {
+    if (!lote) return;
+    setSalvandoLote(true);
+    let salvos = 0;
+    try {
+      for (const item of lote) {
+        if (!item.selecionado) continue;
+        const analise = montarAnaliseDeLeitura(item.fatura, item.ajustes);
+        await onSalvar(dadosDeAnalise(analise));
+        salvos++;
+      }
+      setSalvosLote(salvos);
+      setLote(null);
+    } finally {
+      setSalvandoLote(false);
     }
   }
 
@@ -816,22 +893,28 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
               <input
                 ref={inputFaturaRef}
                 type="file"
+                multiple
                 accept="image/*,application/pdf"
                 className="hidden"
                 aria-label="Arquivo da fatura para leitura GFAT"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
+                  const files = Array.from(e.target.files ?? []);
                   e.target.value = "";
-                  if (f) void lerFatura(f);
+                  if (files.length === 1) void lerFatura(files[0]);
+                  else if (files.length > 1) void lerLote(files);
                 }}
               />
               <button
                 onClick={() => inputFaturaRef.current?.click()}
-                disabled={lendoFatura}
+                disabled={lendoFatura || progressoLote !== null}
                 className={`${BTN} border border-white/10 text-white/80 hover:text-white disabled:opacity-50`}
               >
                 <FileSearch className="h-4 w-4" />{" "}
-                {lendoFatura ? "Lendo fatura..." : "Ler fatura (GFAT)"}
+                {progressoLote
+                  ? `Lendo faturas ${progressoLote.atual} de ${progressoLote.total}...`
+                  : lendoFatura
+                    ? "Lendo fatura..."
+                    : "Ler fatura(s) (GFAT)"}
               </button>
             </>
           )}
@@ -841,6 +924,148 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
             {erroLeitura} A criação manual continua disponível em "Nova análise".
           </p>
         )}
+
+        {salvosLote !== null && (
+          <p className="text-sm text-emerald-400">
+            Lote salvo: {salvosLote} {salvosLote === 1 ? "análise criada" : "análises criadas"}, uma
+            por mês. Cada card tem seu relatório para baixar.
+          </p>
+        )}
+        {falhasLote.length > 0 && (
+          <div className="rounded-lg border border-red-400/20 bg-red-400/5 p-3">
+            <p className="text-sm text-red-300">
+              {falhasLote.length} arquivo(s) do lote não puderam ser lidos:
+            </p>
+            <ul className="mt-1 list-disc pl-5 text-xs text-red-300/80">
+              {falhasLote.map((f, i) => (
+                <li key={i}>{f}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {lote && (
+          <div className="rounded-xl border border-[#3B64CF]/40 bg-[#3B64CF]/5 p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-medium text-white">
+                Revisão do lote — {lote.length} fatura(s) lida(s), uma análise por mês
+              </p>
+              <div className="ml-auto flex gap-2">
+                <button
+                  onClick={() => void salvarLote()}
+                  disabled={salvandoLote || lote.every((i) => !i.selecionado)}
+                  className={`${BTN} bg-[#3B64CF] text-white hover:bg-[#3357b8] disabled:opacity-50`}
+                >
+                  <Save className="h-3.5 w-3.5" />{" "}
+                  {salvandoLote
+                    ? "Salvando..."
+                    : `Salvar selecionadas (${lote.filter((i) => i.selecionado).length})`}
+                </button>
+                <button
+                  onClick={() => setLote(null)}
+                  disabled={salvandoLote}
+                  className={`${BTN} border border-white/10 text-white/70 hover:text-white disabled:opacity-50`}
+                >
+                  <X className="h-3.5 w-3.5" /> Descartar lote
+                </button>
+              </div>
+            </div>
+            <ul className="space-y-2">
+              {lote.map((item, i) => (
+                <li
+                  key={i}
+                  className="flex flex-wrap items-start gap-2 rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2"
+                >
+                  <input
+                    type="checkbox"
+                    checked={item.selecionado}
+                    onChange={() => alternarItemLote(i)}
+                    className="mt-1 h-4 w-4 accent-[#3B64CF]"
+                    aria-label={`Salvar fatura ${item.fatura.competencia ?? i + 1}`}
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm text-white">
+                      {item.fatura.competencia
+                        ? formatarCompetencia(item.fatura.competencia)
+                        : "Competência não identificada"}
+                      {item.fatura.uc ? ` · UC ${item.fatura.uc}` : ""}
+                      {item.fatura.valor_total !== null
+                        ? ` · ${formatarValor(item.fatura.valor_total)}`
+                        : ""}
+                      {item.ajustes.length > 0
+                        ? ` · ${item.ajustes.length} ajuste(s)`
+                        : " · sem ajustes"}
+                    </p>
+                    {item.avisos.map((a, j) => (
+                      <p key={j} className="text-xs text-amber-300">
+                        {a}
+                      </p>
+                    ))}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {gruposEvolucao.map((grupo) => (
+          <div
+            key={grupo.uc}
+            className="rounded-xl border border-white/10 bg-white/[0.02] p-4 space-y-2"
+          >
+            <p className="text-sm font-medium text-white">
+              Evolução mensal — UC {grupo.uc}
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-white/70">
+                <thead>
+                  <tr className="border-b border-white/10 text-white/50">
+                    <th className="py-1 pr-3 font-medium">Mês</th>
+                    <th className="py-1 pr-3 font-medium">Consumo</th>
+                    <th className="py-1 pr-3 font-medium">Total</th>
+                    <th className="py-1 pr-3 font-medium">Compensação</th>
+                    <th className="py-1 pr-3 font-medium">Saldo créditos</th>
+                    <th className="py-1 pr-3 font-medium">Juros+multa</th>
+                    <th className="py-1 font-medium">A recuperar</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {grupo.linhas.map((l) => (
+                    <tr key={l.competencia} className="border-b border-white/5">
+                      <td className="py-1 pr-3 text-white">{formatarCompetencia(l.competencia)}</td>
+                      <td className="py-1 pr-3">
+                        {l.consumo_kwh !== null
+                          ? `${l.consumo_kwh.toLocaleString("pt-BR")} kWh`
+                          : "—"}
+                      </td>
+                      <td className="py-1 pr-3">
+                        {l.valor_total !== null ? formatarValor(l.valor_total) : "—"}
+                      </td>
+                      <td className="py-1 pr-3">
+                        {l.compensacao_pct !== null
+                          ? `${l.compensacao_pct.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`
+                          : "—"}
+                      </td>
+                      <td className="py-1 pr-3">
+                        {l.saldo_creditos_kwh !== null
+                          ? `${l.saldo_creditos_kwh.toLocaleString("pt-BR")} kWh`
+                          : "—"}
+                      </td>
+                      <td className="py-1 pr-3">
+                        {l.juros_multa !== null && l.juros_multa > 0
+                          ? formatarValor(l.juros_multa)
+                          : "—"}
+                      </td>
+                      <td className="py-1">
+                        {l.retroativo > 0 ? formatarValor(l.retroativo) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ))}
 
         {analisesRegs.length === 0 ? (
           <p className="text-sm text-white/40 py-6 text-center">
