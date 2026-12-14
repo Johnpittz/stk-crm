@@ -109,6 +109,12 @@ export function normalizarGfat(bruto: Record<string, unknown>): GfatAnalise {
   const obsProtocolo = texto(protocoloBruto.observacoes);
   if (obsProtocolo) analise.protocolo.observacoes = obsProtocolo;
 
+  // Leitura da fatura (fase Relatório): preserva o objeto como veio —
+  // quem produz é o parser do GFAT; aqui só não perdemos o campo.
+  if (bruto.leitura && typeof bruto.leitura === "object") {
+    analise.leitura = bruto.leitura as GfatAnalise["leitura"];
+  }
+
   return analise;
 }
 
@@ -182,6 +188,7 @@ export function dadosDeAnalise(analise: GfatAnalise): Record<string, unknown> {
     ajustes: analise.ajustes,
     protocolo: analise.protocolo,
     observacoes: analise.observacoes ?? "",
+    ...(analise.leitura ? { leitura: analise.leitura } : {}),
   };
 }
 

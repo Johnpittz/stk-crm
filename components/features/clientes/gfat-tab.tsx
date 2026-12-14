@@ -17,7 +17,7 @@
  * o mesmo contrato da TabGestaoFatura antiga.
  */
 import { useRef, useState } from "react";
-import { Plus, Pencil, Trash2, Save, X, ChevronDown, ChevronUp, FileSearch } from "lucide-react";
+import { Plus, Pencil, Trash2, Save, X, ChevronDown, ChevronUp, FileSearch, FileDown } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
   Select,
@@ -47,6 +47,8 @@ import {
 } from "@/lib/gfat/validar";
 import { STATUS_PROTOCOLO, type GfatAnalise } from "@/lib/gfat/tipos";
 import type { FaturaGfat } from "@/lib/gfat/fatura";
+import { montarRelatorio } from "@/lib/gfat/relatorio";
+import { gerarRelatorioPdf } from "@/lib/gfat/relatorio-pdf";
 import type { SinalGfat } from "@/lib/gfat/analisar";
 
 interface Props {
@@ -592,6 +594,9 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
   const [form, setForm] = useState<AnaliseForm | null>(null);
   const [erros, setErros] = useState<string[]>([]);
   const [expandida, setExpandida] = useState<string | null>(null);
+  // Leitura completa da fatura (fase Relatório): viaja com o formulário
+  // e é gravada junto da análise — é ela que alimenta o PDF do relatório.
+  const [leituraAtual, setLeituraAtual] = useState<FaturaGfat | null>(null);
   // Leitura própria do GFAT: sinais aguardando conferência no formulário
   const [sinais, setSinais] = useState<SinalGfat[]>([]);
   const [lendoFatura, setLendoFatura] = useState(false);
@@ -621,6 +626,7 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
     });
     setErros([]);
     setSinais([]);
+    setLeituraAtual(null);
     setEditId(undefined);
     setEditando(true);
   }
@@ -657,6 +663,7 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
         throw new Error(json?.error || "Não consegui ler a fatura — tente de novo.");
       }
       const fatura = json.fatura as FaturaGfat;
+      setLeituraAtual(fatura);
       const ajustesLidos = (Array.isArray(json.ajustes) ? json.ajustes : []) as {
         grupo: number | null;
         descricao: string;
@@ -741,7 +748,9 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
   }
 
   function abrirEditar(reg: LinhaRegistro) {
-    setForm(formDeAnalise(analiseDeDados(reg.dados)));
+    const analise = analiseDeDados(reg.dados);
+    setForm(formDeAnalise(analise));
+    setLeituraAtual(analise.leitura ?? null);
     setErros([]);
     setSinais([]);
     setEditId(reg.id);
@@ -756,9 +765,21 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
       setErros(errs);
       return;
     }
-    await onSalvar(dadosDeAnalise(normalizarGfat(bruto)), editId);
+    const analise = normalizarGfat(bruto);
+    if (leituraAtual) analise.leitura = leituraAtual;
+    await onSalvar(dadosDeAnalise(analise), editId);
     setEditando(false);
     setErros([]);
+  }
+
+  /** Baixa o relatório de gestão em PDF (análises com leitura salva). */
+  function baixarRelatorio(reg: LinhaRegistro) {
+    const analise = analiseDeDados(reg.dados);
+    if (!analise.leitura) return;
+    const rel = montarRelatorio(analise, analise.leitura);
+    const doc = gerarRelatorioPdf(rel);
+    const comp = analise.leitura.competencia ?? analise.competencias[0] ?? "fatura";
+    doc.save(`relatorio-gfat-${comp}.pdf`);
   }
 
   if (editando && form) {
@@ -855,6 +876,14 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
                       )}{" "}
                       Ajustes
                     </button>
+                    {analise.leitura && (
+                      <button
+                        onClick={() => baixarRelatorio(reg)}
+                        className={`${BTN} border border-white/10 text-white/70 hover:text-white`}
+                      >
+                        <FileDown className="h-3.5 w-3.5" /> Baixar relatório
+                      </button>
+                    )}
                     <button
                       onClick={() => abrirEditar(reg)}
                       className={`${BTN} border border-white/10 text-white/70 hover:text-white`}

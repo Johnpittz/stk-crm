@@ -82,4 +82,11 @@ export interface GfatAnalise {
   ajustes: AjusteGfat[];
   protocolo: GfatProtocolo;
   observacoes?: string;
+  /**
+   * Leitura completa da fatura (fase Relatório, 2026-12-13): presente
+   * quando a análise nasceu do "Ler fatura (GFAT)". É o que alimenta o
+   * relatório de gestão em PDF (botão Baixar relatório no card).
+   * Import dinâmico evitado: tipo estrutural via import type.
+   */
+  leitura?: import("./fatura").FaturaGfat;
 }
