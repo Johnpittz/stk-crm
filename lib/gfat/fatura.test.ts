@@ -26,6 +26,10 @@ describe("montarPromptGfat", () => {
     ]) {
       expect(prompt).toContain(campo);
     }
+    // UC só rotulada: nunca o número do medidor (teste real
+    // Equatorial 2026-12-13 preencheu a UC com o medidor)
+    expect(prompt).toContain("NUNCA o número do medidor");
+    expect(prompt).toContain("uc = null");
   });
 });
 

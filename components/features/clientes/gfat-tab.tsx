@@ -606,7 +606,12 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
       uc: "",
       competencias: "",
       custo_atual_medio: custoSugerido !== null ? String(custoSugerido) : "",
-      custo_corrigido: "",
+      // Corrigido nasce igual ao atual (economia zero): quem lança a
+      // análise abaixa o valor se houver economia projetada — sem
+      // isso, salvar um diagnóstico sem economia esbarrava no
+      // "Custo corrigido é obrigatório" (visto no teste real de
+      // 2026-12-13).
+      custo_corrigido: custoSugerido !== null ? String(custoSugerido) : "",
       protocolo_numero: "",
       protocolo_status: "Não protocolado",
       protocolo_aberto_em: "",
@@ -661,6 +666,12 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
         correcao_juros?: number;
         observacoes?: string;
       }[];
+      const custoAtualLido =
+        fatura.valor_total !== null && fatura.valor_total !== undefined
+          ? String(fatura.valor_total)
+          : custoSugerido !== null
+            ? String(custoSugerido)
+            : "";
       setForm({
         titulo: fatura.competencia
           ? `GFAT — fatura ${fatura.competencia}`
@@ -669,13 +680,12 @@ export function GfatTab({ registros, onSalvar, onExcluir, clienteId }: Props) {
         distribuidora: fatura.distribuidora ?? "",
         uc: fatura.uc ?? "",
         competencias: fatura.competencia ?? "",
-        custo_atual_medio:
-          fatura.valor_total !== null && fatura.valor_total !== undefined
-            ? String(fatura.valor_total)
-            : custoSugerido !== null
-              ? String(custoSugerido)
-              : "",
-        custo_corrigido: "",
+        custo_atual_medio: custoAtualLido,
+        // Igual ao atual por padrão (economia zero, sem inventar
+        // redução): o usuário abaixa se a análise projetar economia.
+        // Sem isso, fatura limpa (0 ajustes) não salvava sem digitar
+        // o mesmo valor na mão.
+        custo_corrigido: custoAtualLido,
         protocolo_numero: "",
         protocolo_status: "Não protocolado",
         protocolo_aberto_em: "",

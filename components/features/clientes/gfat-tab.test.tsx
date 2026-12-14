@@ -102,6 +102,10 @@ describe("GfatTab", () => {
     fireEvent.click(screen.getByRole("button", { name: /nova análise/i }));
     const custoAtual = screen.getByLabelText(/Custo atual médio/i) as HTMLInputElement;
     expect(custoAtual.value).toBe("5000"); // média da fatura base
+    // corrigido nasce igual ao atual (economia zero) — editável
+    expect(
+      (screen.getByLabelText(/Custo corrigido/i) as HTMLInputElement).value
+    ).toBe("5000");
     fireEvent.change(screen.getByLabelText(/Título da análise/i), {
       target: { value: "GFAT — Fazenda" },
     });
@@ -184,6 +188,14 @@ describe("GfatTab", () => {
     expect((screen.getByLabelText(/Distribuidora/i) as HTMLInputElement).value).toBe(
       "Equatorial GO"
     );
+    // custo corrigido pré-preenchido igual ao total lido (economia
+    // zero por padrão): salvar não esbarra em campo obrigatório
+    expect(
+      (screen.getByLabelText(/Custo atual médio/i) as HTMLInputElement).value
+    ).toBe("2900");
+    expect(
+      (screen.getByLabelText(/Custo corrigido/i) as HTMLInputElement).value
+    ).toBe("2900");
     expect(screen.getByDisplayValue(/Iluminação pública cobrada de UC/)).toBeTruthy();
     expect(screen.getByText(/Conferências sugeridas pela leitura/)).toBeTruthy();
     expect(screen.getByText(/Bandeira tarifária — conferir/)).toBeTruthy();
