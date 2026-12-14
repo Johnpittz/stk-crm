@@ -123,8 +123,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: erros.join(" ") }, { status: 400 });
     }
     const email = String(body.email).trim().toLowerCase();
+    // O aceite cai na página /aceitar-convite (define a senha e entra).
+    // Sem o redirectTo, o Supabase manda para a Site URL do projeto —
+    // que apontava para localhost:3000 e jogava o convidado no WAHA.
+    const origem = new URL(request.url).origin;
     const { data: convite, error: erroConvite } =
-      await admin.auth.admin.inviteUserByEmail(email);
+      await admin.auth.admin.inviteUserByEmail(email, {
+        redirectTo: `${origem}/aceitar-convite`,
+      });
     if (erroConvite || !convite?.user) {
       return NextResponse.json(
         {
