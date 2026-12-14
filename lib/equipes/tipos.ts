@@ -63,6 +63,8 @@ export interface PessoaEquipe {
   ativo: boolean;
   gestor_id: string | null;
   area_id: string | null;
+  /** Sessão WAHA atribuída (STK-1, STK-2...), quando a tela mostra. */
+  whatsapp_instance?: string | null;
 }
 
 export interface AreaEquipe {

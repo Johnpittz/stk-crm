@@ -54,7 +54,7 @@ export async function GET() {
     admin.from("areas").select("id, nome, ativo").order("nome"),
     admin
       .from("profiles")
-      .select("id, nome_completo, email, cargo, ativo, gestor_id, area_id, created_at")
+      .select("id, nome_completo, email, cargo, ativo, gestor_id, area_id, whatsapp_instance, created_at")
       .order("nome_completo"),
   ]);
   if (areasRes.error) {
@@ -195,23 +195,28 @@ export async function PATCH(request: NextRequest) {
     if (body.cargo !== undefined) patch.cargo = body.cargo;
     if (body.area_id !== undefined) patch.area_id = body.area_id;
     if (body.gestor_id !== undefined) patch.gestor_id = body.gestor_id;
+    if (body.whatsapp_instance !== undefined) patch.whatsapp_instance = body.whatsapp_instance;
     if (typeof body.ativo === "boolean") patch.ativo = body.ativo;
 
-    // Valida o estado RESULTANTE (cargo/gestor coerentes entre si).
-    const resultante = { ...atual, ...patch } as PessoaEquipe;
-    const erros = validarPessoa(
-      {
-        cargo: resultante.cargo,
-        gestor_id: resultante.gestor_id,
-        area_id: resultante.area_id,
-      },
-      lista,
-      false
-    );
-    if (erros.length) {
-      return NextResponse.json({ error: erros.join(" ") }, { status: 400 });
+    // Valida o estado RESULTANTE só quando cargo/gestor mudam — trocar
+    // o número de WhatsApp ou a área de alguém ainda sem gestor (estado
+    // atual de toda a equipe) não pode travar nesta regra nova.
+    if (patch.cargo !== undefined || patch.gestor_id !== undefined) {
+      const resultante = { ...atual, ...patch } as PessoaEquipe;
+      const erros = validarPessoa(
+        {
+          cargo: resultante.cargo,
+          gestor_id: resultante.gestor_id,
+          area_id: resultante.area_id,
+        },
+        lista,
+        false
+      );
+      if (erros.length) {
+        return NextResponse.json({ error: erros.join(" ") }, { status: 400 });
+      }
+      if (resultante.cargo === "gerente_comercial") patch.gestor_id = null;
     }
-    if (resultante.cargo === "gerente_comercial") patch.gestor_id = null;
 
     const { error } = await admin.from("profiles").update(patch).eq("id", body.id);
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
