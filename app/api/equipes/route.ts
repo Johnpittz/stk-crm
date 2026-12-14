@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
+import { agruparEquipes, type PessoaEquipe } from '@/lib/equipes/tipos'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,7 +17,7 @@ export async function GET(request: NextRequest) {
     // Busca perfil do usuário logado
     const { data: meuPerfil } = await supabase
       .from('profiles')
-      .select('id, nome_completo, cargo, gestor_id')
+      .select('id, nome_completo, cargo, gestor_id, area_id')
       .eq('id', user.id)
       .single()
 
@@ -28,11 +29,12 @@ export async function GET(request: NextRequest) {
     const isDiretoria = ['diretor', 'admin'].includes(meuPerfil.cargo)
     const isGestor = ['gerente_comercial'].includes(meuPerfil.cargo)
     
-    // Busca vendedores da equipe
+    // Busca a equipe (Fase 1: assistente/auxiliar entram como membros,
+    // com o cargo próprio no selo; acesso segue o de vendedor)
     let vendedoresQuery = supabase
       .from('profiles')
-      .select('id, nome_completo, email, cargo, ativo, created_at')
-      .eq('cargo', 'vendedor')
+      .select('id, nome_completo, email, cargo, ativo, created_at, gestor_id, area_id')
+      .in('cargo', ['vendedor', 'assistente', 'auxiliar'])
 
     if (!isDiretoria) {
       vendedoresQuery = vendedoresQuery.eq('gestor_id', user.id)
@@ -57,7 +59,9 @@ export async function GET(request: NextRequest) {
           email: '',
           cargo: meuPerfil.cargo,
           ativo: true,
-          created_at: new Date().toISOString()
+          created_at: new Date().toISOString(),
+          gestor_id: null,
+          area_id: meuPerfil.area_id ?? null
         }, ...todosVendedores]
       }
     }
@@ -106,6 +110,24 @@ export async function GET(request: NextRequest) {
       faturamento_total: 0
     })
 
+    // Visão agrupada (só diretoria): Área → Gestores → equipes.
+    // Os membros carregam as stats; os gestores entram como cabeçalho.
+    let grupos = null
+    if (isDiretoria) {
+      const [{ data: gestoresData }, { data: areasData }] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('id, nome_completo, email, cargo, ativo, created_at, gestor_id, area_id')
+          .eq('cargo', 'gerente_comercial'),
+        supabase.from('areas').select('id, nome, ativo').order('nome'),
+      ])
+      const pessoas = [
+        ...(gestoresData ?? []).map((g: any) => ({ ...g, gestor_id: g.gestor_id ?? null, area_id: g.area_id ?? null })),
+        ...vendedoresComStats.map((v: any) => ({ ...v, gestor_id: v.gestor_id ?? null, area_id: v.area_id ?? null })),
+      ]
+      grupos = agruparEquipes(pessoas as PessoaEquipe[], (areasData ?? []) as any)
+    }
+
     return NextResponse.json({
       gestor: {
         id: meuPerfil.id,
@@ -114,7 +136,8 @@ export async function GET(request: NextRequest) {
         is_diretoria: isDiretoria
       },
       vendedores: vendedoresComStats,
-      stats: statsGerais
+      stats: statsGerais,
+      grupos
     })
   } catch (err) {
     console.error('Erro no endpoint de equipes:', err)

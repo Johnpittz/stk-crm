@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { createClient } from "@/lib/supabase/client";
+import { rotuloCargo } from "@/lib/equipes/tipos";
 
 interface Vendedor {
   id: string;
@@ -26,12 +27,24 @@ interface Vendedor {
   cargo: string;
   ativo: boolean;
   created_at: string;
+  gestor_id?: string | null;
+  area_id?: string | null;
   stats: {
     total_clientes: number;
     clientes_ativos: number;
     total_vendas: number;
     faturamento: number;
   };
+}
+
+interface GrupoGestorApi {
+  gestor: { id: string; nome_completo: string; email: string; cargo: string; ativo: boolean };
+  membros: Vendedor[];
+}
+interface GrupoAreaApi {
+  area: { id: string; nome: string; ativo: boolean } | null;
+  gestores: GrupoGestorApi[];
+  semGestor: Vendedor[];
 }
 
 interface EquipeData {
@@ -49,6 +62,7 @@ interface EquipeData {
     total_vendas: number;
     faturamento_total: number;
   };
+  grupos?: GrupoAreaApi[] | null;
 }
 
 export default function EquipesPage() {
@@ -131,6 +145,56 @@ export default function EquipesPage() {
 
   const { gestor, vendedores, stats } = data;
 
+  const membroCard = (v: Vendedor) => (
+    <Card key={v.id} className="border hover:shadow-md transition-shadow">
+      <CardContent className="p-5">
+        <div className="flex items-start justify-between mb-3">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-full bg-[#15317B] flex items-center justify-center text-white font-semibold">
+              {v.nome_completo.charAt(0).toUpperCase()}
+            </div>
+            <div>
+              <p className="font-semibold">{v.nome_completo}</p>
+              <div className="flex items-center gap-1 text-xs text-slate-500">
+                <Mail className="h-3 w-3" />
+                {v.email}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-col items-end gap-1">
+            {v.ativo ? (
+              <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">Ativo</Badge>
+            ) : (
+              <Badge variant="secondary">Inativo</Badge>
+            )}
+            {v.cargo !== "vendedor" && (
+              <Badge variant="secondary">{rotuloCargo(v.cargo)}</Badge>
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3 mt-4">
+          <div className="bg-slate-50 rounded-lg p-3">
+            <p className="text-xs text-slate-500">Clientes</p>
+            <p className="text-lg font-bold">{v.stats.total_clientes}</p>
+            <p className="text-xs text-emerald-600">{v.stats.clientes_ativos} ativos</p>
+          </div>
+          <div className="bg-slate-50 rounded-lg p-3">
+            <p className="text-xs text-slate-500">Vendas</p>
+            <p className="text-lg font-bold">{v.stats.total_vendas}</p>
+          </div>
+          <div className="bg-slate-50 rounded-lg p-3 col-span-2">
+            <p className="text-xs text-slate-500">Faturamento</p>
+            <p className="text-lg font-bold text-emerald-600">{formatCurrency(v.stats.faturamento)}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 text-xs text-slate-400 mt-3">
+          <Calendar className="h-3 w-3" />
+          Desde {formatDate(v.created_at)}
+        </div>
+      </CardContent>
+    </Card>
+  );
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -210,84 +274,79 @@ export default function EquipesPage() {
         </Card>
       </div>
 
-      {/* Lista de Vendedores */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Users className="h-5 w-5" />
-            Vendedores da Equipe
-          </CardTitle>
-          <CardDescription>
-            {vendedores.length} vendedor{vendedores.length !== 1 ? 'es' : ''} na equipe
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {vendedores.length === 0 ? (
-            <div className="text-center py-12 text-slate-500">
-              <Users className="h-12 w-12 mx-auto mb-3 text-slate-300" />
-              <p className="font-medium">Nenhum vendedor na equipe</p>
-              <p className="text-sm mt-1">
-                Os vendedores aparecerão aqui quando forem vinculados ao gestor.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {vendedores.map((v) => (
-                <Card key={v.id} className="border hover:shadow-md transition-shadow">
-                  <CardContent className="p-5">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-center gap-3">
-                        <div className="h-10 w-10 rounded-full bg-[#15317B] flex items-center justify-center text-white font-semibold">
-                          {v.nome_completo.charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <p className="font-semibold">{v.nome_completo}</p>
-                          <div className="flex items-center gap-1 text-xs text-slate-500">
-                            <Mail className="h-3 w-3" />
-                            {v.email}
-                          </div>
-                        </div>
-                      </div>
-                      {v.ativo ? (
-                        <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">
-                          Ativo
-                        </Badge>
-                      ) : (
-                        <Badge variant="secondary">Inativo</Badge>
-                      )}
+      {/* Lista: agrupada por área/gestor para a diretoria; plana para o gestor */}
+      {gestor.is_diretoria && data.grupos ? (
+        data.grupos.map((g) => (
+          <Card key={g.area?.id ?? "sem-area"}>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Users className="h-5 w-5" />
+                {g.area ? g.area.nome : "Sem área"}
+              </CardTitle>
+              <CardDescription>
+                {g.gestores.length} gestor{g.gestores.length !== 1 ? "es" : ""} nesta área
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              {g.gestores.map((gg) => (
+                <div key={gg.gestor.id}>
+                  <p className="font-semibold text-sm mb-3">
+                    Gestor: {gg.gestor.nome_completo}
+                    <span className="text-slate-400 font-normal">
+                      {" "}· {gg.membros.length} pessoa{gg.membros.length !== 1 ? "s" : ""} na equipe
+                    </span>
+                  </p>
+                  {gg.membros.length ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {gg.membros.map(membroCard)}
                     </div>
-
-                    <div className="grid grid-cols-2 gap-3 mt-4">
-                      <div className="bg-slate-50 rounded-lg p-3">
-                        <p className="text-xs text-slate-500">Clientes</p>
-                        <p className="text-lg font-bold">{v.stats.total_clientes}</p>
-                        <p className="text-xs text-emerald-600">
-                          {v.stats.clientes_ativos} ativos
-                        </p>
-                      </div>
-                      <div className="bg-slate-50 rounded-lg p-3">
-                        <p className="text-xs text-slate-500">Vendas</p>
-                        <p className="text-lg font-bold">{v.stats.total_vendas}</p>
-                      </div>
-                      <div className="bg-slate-50 rounded-lg p-3 col-span-2">
-                        <p className="text-xs text-slate-500">Faturamento</p>
-                        <p className="text-lg font-bold text-emerald-600">
-                          {formatCurrency(v.stats.faturamento)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1 text-xs text-slate-400 mt-3">
-                      <Calendar className="h-3 w-3" />
-                      Desde {formatDate(v.created_at)}
-                    </div>
-                  </CardContent>
-                </Card>
+                  ) : (
+                    <p className="text-sm text-slate-400">Equipe vazia por enquanto.</p>
+                  )}
+                </div>
               ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+              {g.semGestor.length > 0 && (
+                <div>
+                  <p className="font-semibold text-sm mb-3 text-amber-700">Sem gestor definido</p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {g.semGestor.map(membroCard)}
+                  </div>
+                </div>
+              )}
+              {!g.gestores.length && !g.semGestor.length && (
+                <p className="text-sm text-slate-400">Ninguém nesta área ainda.</p>
+              )}
+            </CardContent>
+          </Card>
+        ))
+      ) : (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Users className="h-5 w-5" />
+              Equipe
+            </CardTitle>
+            <CardDescription>
+              {vendedores.length} pessoa{vendedores.length !== 1 ? "s" : ""} na equipe
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {vendedores.length === 0 ? (
+              <div className="text-center py-12 text-slate-500">
+                <Users className="h-12 w-12 mx-auto mb-3 text-slate-300" />
+                <p className="font-medium">Ninguém na equipe ainda</p>
+                <p className="text-sm mt-1">
+                  As pessoas aparecerão aqui quando forem vinculadas ao gestor.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {vendedores.map(membroCard)}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
