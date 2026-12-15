@@ -143,6 +143,8 @@ const PAYLOAD_VALIDO = {
   classe: "Residencial",
   telefone: "(62) 3333-4444",
   uc_instalacao: "123456",
+  fatura_caminho: "cliente-x/123-fatura.pdf",
+  fatura_nome: "fatura.pdf",
 };
 
 function requisicao(method: string, body?: any, query = "") {

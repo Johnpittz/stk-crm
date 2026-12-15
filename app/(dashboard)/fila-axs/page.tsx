@@ -20,6 +20,8 @@ import {
   STATUS_FILA,
   ROTULO_STATUS,
   COR_STATUS,
+  cepSubstituidoDoPayload,
+  corrigidosDoPayload,
   type StatusFila,
 } from "@/lib/axs/fila";
 
@@ -284,6 +286,23 @@ export default function FilaAxsPage() {
                     {item.erro && (
                       <p className="mt-2 text-xs text-red-300/90 break-words">
                         {item.erro}
+                      </p>
+                    )}
+
+                    {cepSubstituidoDoPayload(item.payload) && (
+                      <p className="mt-2 inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-xs text-amber-300">
+                        <AlertCircle className="h-3 w-3 shrink-0" />
+                        CEP padrão utilizado — o portal rejeitou o CEP{" "}
+                        {cepSubstituidoDoPayload(item.payload)?.cep_original}.
+                        Avisar o cliente para corrigir o CEP da proposta.
+                      </p>
+                    )}
+
+                    {corrigidosDoPayload(item.payload).length > 0 && (
+                      <p className="mt-2 text-xs text-slate-400">
+                        Corrigido no portal:{" "}
+                        {corrigidosDoPayload(item.payload).join(", ")} (a
+                        leitura do portal divergia do cadastro).
                       </p>
                     )}
                   </div>

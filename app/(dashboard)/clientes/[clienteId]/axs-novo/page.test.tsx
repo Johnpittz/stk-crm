@@ -73,6 +73,17 @@ function instalarFetch() {
     if (alvo.includes("viacep.com.br")) {
       return { ok: true, status: 200, json: async () => estado.viacep };
     }
+    if (alvo.includes("/api/axs/fatura")) {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          caminho: "c1/123-fatura.pdf",
+          nome: "fatura.pdf",
+          leitura: { titular: "João da Silva", uc: "123456" },
+        }),
+      };
+    }
     if (alvo.includes("/api/axs/fila")) {
       if (estado.filaLancar) throw estado.filaLancar;
       if (estado.filaPendente) await estado.filaPendente;
@@ -139,8 +150,63 @@ async function proximo(vezes = 1) {
   }
 }
 
+function anexarFatura() {
+  const input = document.querySelector(
+    'input[type="file"]'
+  ) as HTMLInputElement | null;
+  expect(input, "campo de arquivo da fatura não encontrado").toBeTruthy();
+  fireEvent.change(input!, {
+    target: {
+      files: [new File(["pdf"], "fatura.pdf", { type: "application/pdf" })],
+    },
+  });
+}
+
+describe("conferência prévia da fatura", () => {
+  it("divergência aparece lado a lado e trava o envio até confirmar", async () => {
+    render(<AxSNovoPage />);
+    expect(await screen.findByText("Nova Proposta AXS")).toBeTruthy();
+
+    await proximo(4); // até a etapa Fatura
+    anexarFatura();
+
+    // a leitura (João da Silva / UC 123456) diverge do cadastro (Rede ABC)
+    expect(
+      await screen.findByText(/A fatura diverge do formulário/)
+    ).toBeTruthy();
+    const linhas = screen.getAllByText(/na fatura:/);
+    expect(linhas[0].textContent).toContain("João da Silva");
+    expect(linhas[0].textContent).toContain("Rede ABC");
+
+    // sem confirmar, o envio é travado e a fila NÃO é chamada
+    await proximo(3);
+    expect(await screen.findByText("Resumo da Proposta AXS")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Enviar para AXS/ }));
+    expect(
+      await screen.findByText(/Corrija os dados ou marque a confirmação/)
+    ).toBeTruthy();
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes("/api/axs/fila"))
+    ).toBe(false);
+  });
+});
+
 async function irAteRevisao() {
-  await proximo(7);
+  await proximo(4); // até a etapa Fatura
+  anexarFatura();
+  // Conferência prévia: a leitura mockada (João da Silva/123456) diverge
+  // do cadastro (Rede ABC) — confirma para seguir, como o vendedor faria.
+  await waitFor(() => {
+    expect(
+      screen.queryByText(/Fatura confere com o formulário/) ||
+        screen.queryByLabelText(/Conferi os dados e quero enfileirar/)
+    ).toBeTruthy();
+  });
+  const chk = screen.queryByLabelText(
+    /Conferi os dados e quero enfileirar mesmo assim/i
+  );
+  if (chk) fireEvent.click(chk);
+  await proximo(3);
   expect(await screen.findByText("Resumo da Proposta AXS")).toBeTruthy();
 }
 
@@ -377,6 +443,7 @@ describe("envio da proposta", () => {
     fireEvent.change(screen.getByPlaceholderText("Número da UC"), {
       target: { value: "123456" },
     });
+    anexarFatura();
     await proximo(1);
 
     // passo 6: histórico
@@ -401,6 +468,13 @@ describe("envio da proposta", () => {
     // ── payload enviado para /api/axs/fila
     const body = chamadaFila();
     expect(body.cliente_id).toBe("c1");
+    expect(body.dados_proposta.fatura_caminho).toBe("c1/123-fatura.pdf");
+    // leitura confere com o formulário editado → conferência limpa
+    expect(body.dados_proposta.conferencia).toEqual({
+      leitura_ok: true,
+      divergencias: [],
+      confirmado: false,
+    });
     expect(body.dados_proposta.tipo_imovel).toBe("casa");
     expect(body.dados_proposta.cpf_cnpj).toBe("12345678900");
     expect(body.dados_proposta.nome).toBe("João da Silva");

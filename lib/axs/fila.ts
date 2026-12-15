@@ -46,12 +46,90 @@ export function podeAvancarEtapa(etapa?: string | null): boolean {
   return !!etapa && ETAPAS_QUE_AVANCAM.includes(etapa);
 }
 
+/**
+ * CEP padrão usado pelo worker quando o portal rejeita o CEP do cliente
+ * (problema conhecido da AXS com CEP genérico de município). Regra do
+ * João (2026-12-14): a proposta é gerada com este CEP, o item fica
+ * marcado em `resultado.cep_substituido` e a equipe avisa o cliente
+ * final, que é quem corrige o CEP depois.
+ */
+export const CEP_PADRAO_FALLBACK = "74968546";
+
+/** Resultado gravado pelo worker no payload ao concluir um item. */
+export interface ResultadoProposta {
+  mensalidade?: number | null;
+  economia_anual?: number | null;
+  cep_substituido?: { cep_original: string; cep_usado: string } | null;
+}
+
+/** Lê o aviso de CEP substituído de um payload de item da fila. */
+export function cepSubstituidoDoPayload(
+  payload: any
+): { cep_original: string; cep_usado: string } | null {
+  const cs = payload?.resultado?.cep_substituido;
+  if (cs && typeof cs.cep_original === "string" && cs.cep_original) return cs;
+  return null;
+}
+
+/** Campos que o worker precisou corrigir dentro do portal (registro). */
+export function corrigidosDoPayload(payload: any): string[] {
+  const c = payload?.resultado?.corrigidos;
+  return Array.isArray(c) ? c.filter((x) => typeof x === "string") : [];
+}
+
+/**
+ * Conferência da fatura no LANÇAMENTO (antes de enfileirar): a leitura
+ * por IA da fatura anexada comparada com o formulário. Divergência só
+ * entra na fila se o vendedor confirmar expressamente (`confirmado`).
+ */
+export interface ConferenciaFatura {
+  leitura_ok: boolean;
+  divergencias: Array<{ campo: "titular" | "uc"; fatura: string; formulario: string }>;
+  confirmado: boolean;
+}
+
+const normalizarNome = (v: string) =>
+  (v || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Compara a leitura da fatura (titular/UC) com o formulário. Puro. */
+export function divergenciasDaFatura(
+  leitura: { titular?: string | null; uc?: string | null } | null,
+  formulario: { nome: string; uc_instalacao: string }
+): ConferenciaFatura["divergencias"] {
+  if (!leitura) return [];
+  const divs: ConferenciaFatura["divergencias"] = [];
+  if (
+    leitura.titular &&
+    normalizarNome(leitura.titular) !== normalizarNome(formulario.nome)
+  ) {
+    divs.push({
+      campo: "titular",
+      fatura: leitura.titular,
+      formulario: formulario.nome,
+    });
+  }
+  if (leitura.uc && digitos(leitura.uc) !== digitos(formulario.uc_instalacao)) {
+    divs.push({ campo: "uc", fatura: leitura.uc, formulario: formulario.uc_instalacao });
+  }
+  return divs;
+}
+
 /** Formulário de proposta (mesmos campos do /clientes/[id]/axs-novo). */
 export interface FormProposta {
   tipo_imovel: string;
   tipo_pessoa: string;
   cpf_cnpj: string;
   nome_razao_social: string;
+  /** Caminho da fatura no bucket faturas-contas (upload antes de enfileirar). */
+  fatura_caminho?: string;
+  fatura_nome?: string;
+  /** Conferência fatura × formulário feita no lançamento. */
+  conferencia?: ConferenciaFatura | null;
   data_nascimento: string;
   email: string;
   telefone: string;
@@ -79,6 +157,11 @@ export interface DadosProposta {
   tipo_pessoa: string;
   cpf_cnpj: string;
   nome: string;
+  /** Caminho da fatura no bucket faturas-contas (o worker baixa p/ o portal). */
+  fatura_caminho: string;
+  fatura_nome: string;
+  /** Conferência fatura × formulário feita no lançamento. */
+  conferencia: ConferenciaFatura | null;
   data_nascimento: string;
   email: string;
   telefone: string;
@@ -114,6 +197,9 @@ export function montarDadosProposta(form: FormProposta): DadosProposta {
     tipo_pessoa: form.tipo_pessoa,
     cpf_cnpj: digitos(form.cpf_cnpj),
     nome: limpar(form.nome_razao_social),
+    fatura_caminho: limpar(form.fatura_caminho),
+    fatura_nome: limpar(form.fatura_nome),
+    conferencia: form.conferencia ?? null,
     data_nascimento: form.data_nascimento,
     email: limpar(form.email),
     telefone: limpar(form.telefone),
@@ -179,6 +265,24 @@ export function validarPayloadProposta(payload: any): string[] {
   }
 
   if (!get("uc_instalacao")) erros.push("UC de instalação é obrigatória");
+
+  if (!get("fatura_caminho")) {
+    erros.push("Anexe a fatura do cliente (PDF ou foto)");
+  }
+
+  // Conferência prévia: divergência (ou leitura impossível) sem a
+  // confirmação expressa do vendedor não entra na fila.
+  const conf = (p as any).conferencia;
+  if (
+    conf &&
+    typeof conf === "object" &&
+    (!conf.leitura_ok || (Array.isArray(conf.divergencias) && conf.divergencias.length > 0)) &&
+    !conf.confirmado
+  ) {
+    erros.push(
+      "Fatura diverge do formulário — corrija os dados ou confirme a conferência no lançamento"
+    );
+  }
 
   return erros;
 }

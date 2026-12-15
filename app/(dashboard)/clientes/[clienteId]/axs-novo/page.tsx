@@ -41,7 +41,7 @@ import {
 } from "lucide-react";
 
 import { createClient } from "@/lib/supabase/client";
-import { montarDadosProposta } from "@/lib/axs/fila";
+import { montarDadosProposta, divergenciasDaFatura } from "@/lib/axs/fila";
 import { normalizarCliente } from "@/lib/clientes/normalizar";
 
 // ─── Types ───
@@ -235,6 +235,15 @@ export default function AxSNovoPage() {
   const [cepLoading, setCepLoading] = useState(false);
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [arquivoFatura, setArquivoFatura] = useState<File | null>(null);
+  const [faturaInfo, setFaturaInfo] = useState<{
+    caminho: string;
+    nome: string;
+    leitura: { titular: string | null; uc: string | null } | null;
+  } | null>(null);
+  const [enviandoFatura, setEnviandoFatura] = useState(false);
+  const [erroFatura, setErroFatura] = useState<string | null>(null);
+  const [confirmarConferencia, setConfirmarConferencia] = useState(false);
 
   // ─── Load client data ───
   useEffect(() => {
@@ -365,6 +374,50 @@ export default function AxSNovoPage() {
     }
   };
 
+  // ─── Fatura: upload + leitura na seleção (conferência prévia) ───
+  // A fatura sobe assim que é escolhida e o servidor devolve a leitura
+  // (titular/UC) para conferir com o formulário ANTES de enfileirar —
+  // divergência se resolve aqui, não depois que o robô foi ao portal.
+  const aoSelecionarFatura = async (arquivo: File | null) => {
+    setArquivoFatura(arquivo);
+    setFaturaInfo(null);
+    setErroFatura(null);
+    setConfirmarConferencia(false);
+    if (!arquivo) return;
+    setEnviandoFatura(true);
+    try {
+      const formUpload = new FormData();
+      formUpload.set("cliente_id", clienteId);
+      formUpload.set("arquivo", arquivo);
+      const upRes = await fetch("/api/axs/fatura", {
+        method: "POST",
+        body: formUpload,
+      });
+      const upData = await upRes.json();
+      if (!upRes.ok) {
+        throw new Error(upData.error || "Erro ao enviar a fatura");
+      }
+      setFaturaInfo({
+        caminho: upData.caminho,
+        nome: upData.nome,
+        leitura: upData.leitura ?? null,
+      });
+    } catch (err: any) {
+      setErroFatura(err.message || "Erro ao enviar a fatura");
+    } finally {
+      setEnviandoFatura(false);
+    }
+  };
+
+  const divergenciasFatura = faturaInfo
+    ? divergenciasDaFatura(faturaInfo.leitura, {
+        nome: form.nome_razao_social,
+        uc_instalacao: form.uc_instalacao,
+      })
+    : [];
+  const precisaConfirmarConferencia =
+    !!faturaInfo && (!faturaInfo.leitura || divergenciasFatura.length > 0);
+
   // ─── Submit ───
   const handleEnviar = async () => {
     setSubmitting(true);
@@ -394,9 +447,29 @@ export default function AxSNovoPage() {
         console.warn("Could not save to clientes table:", saveErr.message, "- continuing to AXS send");
       }
 
-      // Step 2: Enfileira (Fase 3 / C3) — quem cria na AXS agora é o worker,
+      // Step 2: A fatura já subiu na seleção (com a leitura p/ a
+      // conferência prévia). Divergência sem confirmação não enfileira.
+      if (!faturaInfo) {
+        throw new Error("Anexe a fatura do cliente na etapa Fatura (PDF ou foto)");
+      }
+      if (precisaConfirmarConferencia && !confirmarConferencia) {
+        throw new Error(
+          "A fatura diverge do formulário (ou não pôde ser lida). Corrija os dados ou marque a confirmação na etapa Fatura."
+        );
+      }
+
+      // Step 3: Enfileira (Fase 3 / C3) — quem cria na AXS agora é o worker,
       // com retry e estado visível na tela /fila-axs.
-      const dadosProposta = montarDadosProposta(form);
+      const dadosProposta = montarDadosProposta({
+        ...form,
+        fatura_caminho: faturaInfo.caminho,
+        fatura_nome: faturaInfo.nome,
+        conferencia: {
+          leitura_ok: !!faturaInfo.leitura,
+          divergencias: divergenciasFatura,
+          confirmado: confirmarConferencia,
+        },
+      });
 
       const axsRes = await fetch("/api/axs/fila", {
         method: "POST",
@@ -895,6 +968,67 @@ export default function AxSNovoPage() {
               </SelectContent>
             </Select>
           </div>
+        </div>
+        <div className="mt-4 space-y-1.5">
+          <Label className={labelCls}>Arquivo da fatura *</Label>
+          <Input
+            type="file"
+            accept=".pdf,image/jpeg,image/png"
+            onChange={(e) => aoSelecionarFatura(e.target.files?.[0] ?? null)}
+            className={inputCls}
+          />
+          <p className="text-[11px] text-slate-400">
+            {arquivoFatura
+              ? `Selecionado: ${arquivoFatura.name}`
+              : "PDF ou foto da conta de luz (até 5 MB). É este arquivo que o sistema envia ao portal da AXS para gerar a proposta."}
+          </p>
+          {enviandoFatura && (
+            <p className="text-[11px] text-slate-300">
+              Enviando e conferindo a fatura…
+            </p>
+          )}
+          {erroFatura && (
+            <p className="text-[11px] text-red-300">{erroFatura}</p>
+          )}
+          {faturaInfo && faturaInfo.leitura && divergenciasFatura.length === 0 && (
+            <p className="text-[11px] text-emerald-300">
+              ✓ Fatura confere com o formulário (titular e UC).
+            </p>
+          )}
+          {faturaInfo && faturaInfo.leitura && divergenciasFatura.length > 0 && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 space-y-1">
+              <p className="text-[11px] font-medium text-amber-200">
+                A fatura diverge do formulário:
+              </p>
+              {divergenciasFatura.map((d) => (
+                <p key={d.campo} className="text-[11px] text-amber-100/90">
+                  {d.campo === "titular" ? "Titular" : "UC"} — na fatura:{" "}
+                  <strong>{d.fatura}</strong> · no formulário:{" "}
+                  <strong>{d.formulario || "—"}</strong>
+                </p>
+              ))}
+              <p className="text-[11px] text-amber-100/70">
+                Corrija o formulário ou confirme abaixo para seguir mesmo assim.
+              </p>
+            </div>
+          )}
+          {faturaInfo && !faturaInfo.leitura && (
+            <p className="text-[11px] text-amber-200">
+              Não foi possível ler a fatura automaticamente. Confira o nome do
+              titular e a UC manualmente antes de enfileirar.
+            </p>
+          )}
+          {precisaConfirmarConferencia && (
+            <label className="flex items-start gap-2 text-[11px] text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmarConferencia}
+                onChange={(e) => setConfirmarConferencia(e.target.checked)}
+                className="mt-0.5"
+              />
+              Conferi os dados e quero enfileirar mesmo assim
+            </label>
+          )}
         </div>
       </CardContent>
     </Card>

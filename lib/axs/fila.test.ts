@@ -11,6 +11,9 @@ import {
   montarDadosProposta,
   validarPayloadProposta,
   podeAvancarEtapa,
+  divergenciasDaFatura,
+  corrigidosDoPayload,
+  cepSubstituidoDoPayload,
   type FormProposta,
 } from "./fila";
 
@@ -39,6 +42,8 @@ const FORM: FormProposta = {
   geracao_propria: true,
   geracao_meses: { jan: "0" },
   observacoes: " cliente atencioso ",
+  fatura_caminho: " cliente-x/123-fatura.pdf ",
+  fatura_nome: " fatura.pdf ",
 };
 
 describe("montarDadosProposta", () => {
@@ -115,6 +120,68 @@ describe("validarPayloadProposta", () => {
     expect(validarPayloadProposta({ ...base, tipo_imovel: "navio" }).join(" ")).toContain("imóvel");
     expect(validarPayloadProposta({ ...base, classe: "Agronegócio" }).join(" ")).toContain("Classe");
     expect(validarPayloadProposta({ ...base, uc_instalacao: "  " }).join(" ")).toContain("UC");
+  });
+
+  it("exige a fatura anexada e carrega o caminho dela no payload", () => {
+    const p = montarDadosProposta(FORM);
+    expect(p.fatura_caminho).toBe("cliente-x/123-fatura.pdf");
+    expect(p.fatura_nome).toBe("fatura.pdf");
+
+    const semFatura = montarDadosProposta({ ...FORM, fatura_caminho: "", fatura_nome: "" });
+    expect(validarPayloadProposta(semFatura).join(" ")).toContain("fatura");
+  });
+
+  it("conferência prévia: divergência sem confirmação não valida; confirmada, valida", () => {
+    const base = montarDadosProposta(FORM);
+    const divergente = {
+      ...base,
+      conferencia: {
+        leitura_ok: true,
+        divergencias: [{ campo: "uc" as const, fatura: "999", formulario: "123456" }],
+        confirmado: false,
+      },
+    };
+    expect(validarPayloadProposta(divergente).join(" ")).toContain("diverge");
+
+    const confirmado = {
+      ...divergente,
+      conferencia: { ...divergente.conferencia, confirmado: true },
+    };
+    expect(validarPayloadProposta(confirmado)).toEqual([]);
+
+    const semLeitura = {
+      ...base,
+      conferencia: { leitura_ok: false, divergencias: [], confirmado: false },
+    };
+    expect(validarPayloadProposta(semLeitura).join(" ")).toContain("diverge");
+  });
+
+  it("divergenciasDaFatura compara titular (sem acento/caixa) e UC (só dígitos)", () => {
+    const form = { nome: "José Alves Rios Júnior", uc_instalacao: "5580010015" };
+    expect(
+      divergenciasDaFatura({ titular: "JOSE ALVES RIOS JUNIOR", uc: "5580010015" }, form)
+    ).toEqual([]);
+    expect(divergenciasDaFatura(null, form)).toEqual([]);
+
+    const divs = divergenciasDaFatura(
+      { titular: "Maria Souza", uc: "123" },
+      form
+    );
+    expect(divs.map((d) => d.campo)).toEqual(["titular", "uc"]);
+    expect(divs[0].fatura).toBe("Maria Souza");
+  });
+
+  it("corrigidosDoPayload e cepSubstituidoDoPayload leem o resultado do worker", () => {
+    const payload = {
+      resultado: {
+        corrigidos: ["cpf", "uc"],
+        cep_substituido: { cep_original: "75345000", cep_usado: "74968546" },
+      },
+    };
+    expect(corrigidosDoPayload(payload)).toEqual(["cpf", "uc"]);
+    expect(cepSubstituidoDoPayload(payload)?.cep_original).toBe("75345000");
+    expect(corrigidosDoPayload({})).toEqual([]);
+    expect(cepSubstituidoDoPayload({})).toBeNull();
   });
 
   it("não explode com payload malformado", () => {
