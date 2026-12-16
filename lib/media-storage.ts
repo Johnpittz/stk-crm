@@ -108,6 +108,60 @@ export function extensaoArquivo(mime: string, fileName?: string): string {
   return "bin";
 }
 
+/**
+ * Cria uma URL ASSINADA de upload direto para o bucket "media": o
+ * navegador sobe o arquivo DIRETO para o Storage, sem o arquivo
+ * passar pelo servidor (a rota antiga recebia o base64 em JSON e a
+ * Vercel corta o corpo da requisição em 4,5 MB — vídeos acima de
+ * ~3 MB nunca chegavam, apesar do teto de 16 MB do disparo; foi o
+ * que travou a criação de disparo com vídeo em 2026-12-16).
+ * Devolve também a URL pública final (mesmo esquema de nome da
+ * `uploadMediaToStorage`).
+ */
+export async function criarUrlAssinadaUpload(
+  mimeType: string,
+  prefix: string,
+  fileName?: string,
+): Promise<{
+  signedUrl: string;
+  token: string;
+  path: string;
+  publicUrl: string;
+} | null> {
+  try {
+    const ext = extensaoArquivo(mimeType, fileName);
+    const path =
+      `${prefix}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+    const storage = getStorageClient();
+    const { data, error } = await storage.storage
+      .from("media")
+      .createSignedUploadUrl(path);
+
+    if (error || !data) {
+      console.error(
+        "[MediaStorage] Signed URL error:",
+        error?.message || "sem dados",
+      );
+      return null;
+    }
+
+    const { data: urlData } = storage.storage
+      .from("media")
+      .getPublicUrl(path);
+
+    return {
+      signedUrl: data.signedUrl,
+      token: data.token,
+      path,
+      publicUrl: urlData.publicUrl,
+    };
+  } catch (err: any) {
+    console.error("[MediaStorage] Signed URL error:", err.message);
+    return null;
+  }
+}
+
 /** Teto de áudio/vídeo no disparo: 16 MB (limite prático do WhatsApp).
  *  Vive aqui (e não na rota) porque arquivos route.ts do Next só podem
  *  exportar os campos de rota — exportar a constante da rota quebra o

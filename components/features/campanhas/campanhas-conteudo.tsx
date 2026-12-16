@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 // Bug 03/10: imagem do fluxo sobe pro Storage e a lista só recebe telefones
 import { prepararPassosDoFluxo, montarNumbers, extrairTelefones, limparBase64 } from '@/lib/marketing/disparo-fluxo';
+import { uploadMidiaDireto } from '@/lib/marketing/upload-midia';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import * as XLSX from 'xlsx';
 
@@ -1549,14 +1550,12 @@ export function CampanhasConteudo({
             };
           }),
           async (base64, mimetype) => {
+            // Upload DIRETO pro Storage (2026-12-16): o caminho antigo
+            // mandava o base64 por JSON e a Vercel cortava o corpo em
+            // 4,5 MB — vídeo acima de ~3 MB nunca subia e a criação
+            // morria no aviso genérico. Ver lib/marketing/upload-midia.
             try {
-              const res = await fetch('/api/upload-media', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ base64, mimetype, prefix: 'disparos' }),
-              });
-              if (!res.ok) return null;
-              return (await res.json()).url ?? null;
+              return await uploadMidiaDireto(base64, mimetype, 'disparos', supabase);
             } catch {
               return null;
             }
@@ -1591,21 +1590,14 @@ export function CampanhasConteudo({
       // Storage e é reaproveitada sem upload (ver rascunhoImagemUrl).
       let imagem_url: string | null = null;
       if (disparoImage && disparoImage.base64) {
+        // Upload DIRETO pro Storage, como o do fluxo (2026-12-16).
         try {
-          const base64Clean = disparoImage.base64.replace(/^data:[^;]+;base64,/, '');
-          const uploadRes = await fetch('/api/upload-media', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              base64: base64Clean,
-              mimetype: disparoImage.mimetype,
-              prefix: 'disparos',
-            }),
-          });
-          if (uploadRes.ok) {
-            const uploadData = await uploadRes.json();
-            imagem_url = uploadData.url;
-          }
+          imagem_url = await uploadMidiaDireto(
+            disparoImage.base64,
+            disparoImage.mimetype,
+            'disparos',
+            supabase,
+          );
         } catch (err) {
           console.error('Erro ao upload imagem:', err);
         }
