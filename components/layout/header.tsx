@@ -33,6 +33,7 @@ const routeTitles: Record<string, { title: string; subtitle?: string }> = {
   "/vendas": { title: "Vendas", subtitle: "Histórico de vendas" },
   "/configuracoes": { title: "Configurações", subtitle: "Preferências do sistema" },
   "/ajuda": { title: "Central de Ajuda", subtitle: "Aprenda a usar o STK-CRM" },
+  "/suporte": { title: "Painel de Suporte", subtitle: "Ajuda de quem usa o sistema" },
 };
 
 function WhatsAppStatus() {

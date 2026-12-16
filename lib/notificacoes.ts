@@ -21,6 +21,7 @@ export const TIPOS_NOTIFICACAO = [
   'chatbot',
   'meta_atingida',
   'kanban_parado',
+  'suporte_mensagem',
 ] as const
 
 export type TipoNotificacao = (typeof TIPOS_NOTIFICACAO)[number]

@@ -30,6 +30,7 @@ import {
   Bot,
   Inbox,
   History,
+  LifeBuoy,
   ShoppingCart,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
@@ -59,6 +60,8 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
   badge?: string;
   /** Só aparece quando o cargo REAL do usuário é admin (06/10). */
   somenteAdmin?: boolean;
+  /** Só aparece para quem atende o suporte: admin ou diretor (16/12). */
+  somenteSuporte?: boolean;
 }>> = {
   crm: [
     {
@@ -121,6 +124,14 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
       icon: History,
       description: "Quem criou/editou clientes",
       somenteAdmin: true,
+    },
+    {
+      // 16/12 — painel do suporte interno (quem atende: admin/diretor)
+      href: "/suporte",
+      label: "Suporte",
+      icon: LifeBuoy,
+      description: "Mensagens de ajuda de quem usa o sistema",
+      somenteSuporte: true,
     },
   ],
   marketing: [
@@ -273,6 +284,14 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
       description: "Quem criou/editou clientes",
       somenteAdmin: true,
     },
+    {
+      // 16/12 — painel do suporte interno (quem atende: admin/diretor)
+      href: "/suporte",
+      label: "Suporte",
+      icon: LifeBuoy,
+      description: "Mensagens de ajuda de quem usa o sistema",
+      somenteSuporte: true,
+    },
   ],
 };
 
@@ -297,7 +316,13 @@ export function Sidebar({ user }: SidebarProps) {
 
   const navItems = (
     navItemsPorPerfil[perfilAtivo] || navItemsPorPerfil.crm
-  ).filter((item) => !item.somenteAdmin || (user.cargo || "").toLowerCase() === "admin");
+  ).filter((item) => {
+    const cargo = (user.cargo || "").toLowerCase();
+    if (item.somenteAdmin && cargo !== "admin") return false;
+    if (item.somenteSuporte && cargo !== "admin" && cargo !== "diretor")
+      return false;
+    return true;
+  });
 
   return (
     <aside
