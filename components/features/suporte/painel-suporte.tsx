@@ -14,6 +14,9 @@ import type { ConversaSuporte, MensagemSuporte } from "@/lib/suporte/tipos";
  *   o navegador só libera áudio depois de um clique, então o som é
  *   armado no botão "Ativar som";
  * - enquanto houver não lidas, o título da aba pisca com a contagem.
+ *
+ * Visual no tema escuro do painel (mesma paleta da Fila AXS:
+ * cartões #14233c / borda #1c2e4a / destaque #3B64CF).
  */
 export function PainelSuporte() {
   const [conversas, setConversas] = useState<ConversaSuporte[]>([]);
@@ -183,12 +186,12 @@ export function PainelSuporte() {
 
   if (semPermissao) {
     return (
-      <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-8 text-center">
-        <LifeBuoy className="mx-auto mb-3 h-8 w-8 text-slate-300" />
-        <p className="font-medium text-slate-800">
+      <div className="mx-auto max-w-xl rounded-xl border border-[#1c2e4a] bg-[#14233c] p-8 text-center">
+        <LifeBuoy className="mx-auto mb-3 h-8 w-8 text-slate-600" />
+        <p className="font-medium text-slate-100">
           Este painel é só para admin e diretor.
         </p>
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-400">
           Para pedir ajuda, use a Central de Ajuda → aba Suporte.
         </p>
       </div>
@@ -200,11 +203,11 @@ export function PainelSuporte() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#15317B]">
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#3B64CF]">
           <LifeBuoy className="h-5 w-5 text-white" />
         </div>
         <div className="mr-auto">
-          <h1 className="flex items-center gap-2 text-xl font-bold text-slate-900">
+          <h1 className="flex items-center gap-2 text-xl font-bold text-white">
             Painel de Suporte
             {total > 0 && (
               <span className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white">
@@ -212,17 +215,21 @@ export function PainelSuporte() {
               </span>
             )}
           </h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-slate-400">
             Pode deixar esta tela aberta: ela avisa sozinha quando alguém
             escreve.
           </p>
         </div>
         {somAtivo ? (
-          <span className="flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700">
+          <span className="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-sm font-medium text-emerald-300">
             <Volume2 className="h-4 w-4" /> Som ativado
           </span>
         ) : (
-          <Button onClick={armarSom} variant="outline" className="gap-1.5">
+          <Button
+            onClick={armarSom}
+            variant="outline"
+            className="gap-1.5 border-[#1c2e4a] bg-transparent text-slate-200 hover:bg-white/5 hover:text-white"
+          >
             <VolumeX className="h-4 w-4" /> Ativar som de aviso
           </Button>
         )}
@@ -230,24 +237,24 @@ export function PainelSuporte() {
 
       <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
         {/* Lista de conversas */}
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-xl border border-[#1c2e4a] bg-[#14233c]">
           {conversas.length === 0 ? (
-            <p className="p-6 text-center text-sm text-slate-400">
+            <p className="p-6 text-center text-sm text-slate-500">
               Nenhuma conversa ainda. Quando alguém escrever na Ajuda →
               Suporte, aparece aqui.
             </p>
           ) : (
-            <ul className="divide-y divide-slate-100">
+            <ul className="divide-y divide-white/5">
               {conversas.map((c) => (
                 <li key={c.usuario_id}>
                   <button
                     onClick={() => void abrirConversa(c.usuario_id)}
-                    className={`w-full px-4 py-3 text-left transition-colors hover:bg-slate-50 ${
-                      selecionado === c.usuario_id ? "bg-slate-100" : ""
+                    className={`w-full px-4 py-3 text-left transition-colors hover:bg-white/5 ${
+                      selecionado === c.usuario_id ? "bg-white/10" : ""
                     }`}
                   >
                     <span className="flex items-center justify-between gap-2">
-                      <span className="truncate font-medium text-slate-900">
+                      <span className="truncate font-medium text-slate-100">
                         {c.nome}
                       </span>
                       {c.nao_lidas > 0 && (
@@ -256,13 +263,13 @@ export function PainelSuporte() {
                         </span>
                       )}
                     </span>
-                    <span className="mt-0.5 block truncate text-sm text-slate-500">
+                    <span className="mt-0.5 block truncate text-sm text-slate-400">
                       {c.ultima
                         ? `${c.ultima.autor === "suporte" ? "Você: " : ""}${c.ultima.texto}`
                         : ""}
                     </span>
                     {c.ultima && (
-                      <span className="mt-0.5 block text-[11px] text-slate-400">
+                      <span className="mt-0.5 block text-[11px] text-slate-500">
                         {new Date(c.ultima.created_at).toLocaleString(
                           "pt-BR",
                           {
@@ -282,18 +289,18 @@ export function PainelSuporte() {
         </div>
 
         {/* Fio da conversa selecionada */}
-        <div className="flex min-h-[420px] flex-col rounded-xl border border-slate-200 bg-white">
+        <div className="flex min-h-[420px] flex-col rounded-xl border border-[#1c2e4a] bg-[#14233c]">
           {!selecionado ? (
-            <p className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-400">
+            <p className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">
               Escolha uma conversa ao lado para ler e responder.
             </p>
           ) : (
             <>
-              <div className="border-b border-slate-100 px-4 py-3">
-                <p className="font-medium text-slate-900">
+              <div className="border-b border-white/5 px-4 py-3">
+                <p className="font-medium text-slate-100">
                   {conversaAtual?.nome}
                 </p>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-500">
                   {conversaAtual?.email}
                   {conversaAtual?.cargo ? ` · ${conversaAtual.cargo}` : ""}
                 </p>
@@ -307,8 +314,8 @@ export function PainelSuporte() {
                     <div
                       className={`max-w-[80%] rounded-2xl px-3.5 py-2.5 text-sm ${
                         m.autor === "suporte"
-                          ? "rounded-br-md bg-[#15317B] text-white"
-                          : "rounded-bl-md bg-slate-100 text-slate-800"
+                          ? "rounded-br-md bg-[#3B64CF] text-white"
+                          : "rounded-bl-md bg-white/10 text-slate-100"
                       }`}
                     >
                       <p className="whitespace-pre-wrap break-words">
@@ -333,8 +340,10 @@ export function PainelSuporte() {
                 ))}
                 <div ref={fimRef} />
               </div>
-              <div className="border-t border-slate-200 p-3">
-                {erro && <p className="mb-2 text-sm text-red-600">{erro}</p>}
+              <div className="border-t border-white/5 p-3">
+                {erro && (
+                  <p className="mb-2 text-sm text-red-300">{erro}</p>
+                )}
                 <div className="flex items-end gap-2">
                   <Textarea
                     value={resposta}
@@ -348,12 +357,12 @@ export function PainelSuporte() {
                     placeholder="Escreva a resposta..."
                     rows={2}
                     maxLength={2000}
-                    className="resize-none"
+                    className="resize-none border-[#1c2e4a] bg-[#0d1a2e] text-slate-100 placeholder:text-slate-500 focus-visible:ring-[#3B64CF]"
                   />
                   <Button
                     onClick={() => void responder()}
                     disabled={enviando || !resposta.trim()}
-                    className="bg-[#15317B] hover:bg-[#10255e]"
+                    className="bg-[#3B64CF] hover:bg-[#2f55b3]"
                   >
                     <Send className="mr-1.5 h-4 w-4" />
                     {enviando ? "Enviando..." : "Responder"}
