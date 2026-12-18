@@ -49,8 +49,8 @@ export default function LoginPage() {
           <div className="h-20 w-20 rounded-2xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/30">
             <span className="text-4xl font-bold text-white">R</span>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">STK CRM</h1>
-          <p className="text-slate-500">Sistema de Gestão Comercial</p>
+          <h1 className="text-2xl font-bold text-white">STK CRM</h1>
+          <p className="text-slate-400">Sistema de Gestão Comercial</p>
         </div>
 
         <Card className="border-0 shadow-xl">
@@ -64,7 +64,7 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit}>
             <CardContent className="space-y-4">
               {error && (
-                <div className="rounded-md bg-red-50 p-3 text-sm text-red-600">
+                <div className="rounded-md bg-red-500/10 p-3 text-sm text-red-400">
                   {error}
                 </div>
               )}
@@ -103,7 +103,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-600"
+                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-200"
                   >
                     {showPassword ? (
                       <EyeOff className="h-4 w-4" />
@@ -120,14 +120,14 @@ export default function LoginPage() {
                   <Checkbox id="remember" />
                   <label
                     htmlFor="remember"
-                    className="text-sm text-slate-600 cursor-pointer"
+                    className="text-sm text-slate-300 cursor-pointer"
                   >
                     Lembrar-me
                   </label>
                 </div>
                 <Link
                   href="/recuperar-senha"
-                  className="text-sm text-blue-600 hover:underline"
+                  className="text-sm text-blue-400 hover:underline"
                 >
                   Esqueceu a senha?
                 </Link>
@@ -144,9 +144,9 @@ export default function LoginPage() {
                 <ArrowRight className="h-4 w-4" />
               </Button>
               
-              <p className="text-sm text-center text-slate-500">
+              <p className="text-sm text-center text-slate-400">
                 Não tem uma conta?{" "}
-                <Link href="/solicitar-acesso" className="text-blue-600 hover:underline font-medium">
+                <Link href="/solicitar-acesso" className="text-blue-400 hover:underline font-medium">
                   Solicitar acesso
                 </Link>
               </p>
@@ -155,7 +155,7 @@ export default function LoginPage() {
         </Card>
 
         {/* Footer */}
-        <p className="text-center text-xs text-slate-400">
+        <p className="text-center text-xs text-slate-500">
           © 2026 STK CRM. Todos os direitos reservados.
         </p>
       </div>
