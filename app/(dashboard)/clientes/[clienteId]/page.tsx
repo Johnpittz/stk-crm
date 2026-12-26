@@ -57,6 +57,7 @@ import {
   ClipboardCheck,
 } from "lucide-react";
 import { TabLinhaSimples } from "@/components/features/clientes/tabs-linhas";
+import { SigmaTab } from "@/components/features/clientes/sigma-tab";
 import { GfatTab } from "@/components/features/clientes/gfat-tab";
 import { EstudoUsinaTab } from "@/components/features/usina/estudo-usina-tab";
 import { VisitaTecnicaTab } from "@/components/features/usina/visita-tecnica-tab";
@@ -518,8 +519,12 @@ export default function ClienteDetalhePage() {
           if (data) setOportunidades(data);
           break;
         }
+        case "sigma": {
+          // 26/12/2026 — Projeto Sigma × Solzi: a aba SigmaTab busca os
+          // dados sozinha (sigma_usinas/sigma_leituras, migration 117).
+          break;
+        }
         case "eletroposto":
-        case "sigma":
         case "bess":
         case "gestao_fatura":
         case "mercado_livre":
@@ -830,7 +835,6 @@ export default function ClienteDetalhePage() {
 
         {!tabLoading &&
           (activeTab === "eletroposto" ||
-            activeTab === "sigma" ||
             activeTab === "bess" ||
             activeTab === "mercado_livre" ||
             activeTab === "usina") && (
@@ -841,6 +845,13 @@ export default function ClienteDetalhePage() {
               onExcluir={(id) => excluirLinha(activeTab, id)}
             />
           )}
+
+        {!tabLoading && activeTab === "sigma" && (
+          <SigmaTab
+            clienteId={clienteId}
+            clienteNome={cliente.nome_razao_social || ""}
+          />
+        )}
 
         {!tabLoading && activeTab === "estudo_usina" && (
           <EstudoUsinaTab
