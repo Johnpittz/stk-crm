@@ -57,7 +57,6 @@ import {
   ClipboardCheck,
 } from "lucide-react";
 import { TabLinhaSimples } from "@/components/features/clientes/tabs-linhas";
-import { SigmaTab } from "@/components/features/clientes/sigma-tab";
 import { GfatTab } from "@/components/features/clientes/gfat-tab";
 import { EstudoUsinaTab } from "@/components/features/usina/estudo-usina-tab";
 import { VisitaTecnicaTab } from "@/components/features/usina/visita-tecnica-tab";
@@ -215,7 +214,9 @@ const TABS: { id: TabId; label: string; icon: any }[] = [
   { id: "reciee", label: "RECIEE", icon: Shield },
   // 12/10 — 4 linhas novas (Eletroposto, Sigma Solar, BESS, Gestão de Fatura)
   { id: "eletroposto", label: "Eletroposto", icon: PlugZap },
-  { id: "sigma", label: "Sigma Solar", icon: Sun },
+  // 28/12/2026 — aba "Sigma Solar" SAI da ficha do cliente por decisão
+  // do João: o Projeto Sigma virou painel próprio no menu (/sigma).
+  // O tipo TabId e a linha "sigma" da pasta ficam (dados intactos).
   { id: "bess", label: "BESS", icon: Battery },
   { id: "gestao_fatura", label: "Gestão de Fatura", icon: Receipt },
   // FASE B (17/10) — produtos novos com inserção manual
@@ -517,11 +518,6 @@ export default function ClienteDetalhePage() {
             .eq("cliente_id", clienteId)
             .order("created_at", { ascending: false });
           if (data) setOportunidades(data);
-          break;
-        }
-        case "sigma": {
-          // 26/12/2026 — Projeto Sigma × Solzi: a aba SigmaTab busca os
-          // dados sozinha (sigma_usinas/sigma_leituras, migration 117).
           break;
         }
         case "eletroposto":
@@ -845,13 +841,6 @@ export default function ClienteDetalhePage() {
               onExcluir={(id) => excluirLinha(activeTab, id)}
             />
           )}
-
-        {!tabLoading && activeTab === "sigma" && (
-          <SigmaTab
-            clienteId={clienteId}
-            clienteNome={cliente.nome_razao_social || ""}
-          />
-        )}
 
         {!tabLoading && activeTab === "estudo_usina" && (
           <EstudoUsinaTab

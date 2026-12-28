@@ -7,6 +7,8 @@ import {
   linhasLeiturasDaApi,
   linhaUsinaDaApi,
   nomesCombinam,
+  ordenarPorAtencao,
+  prioridadeSituacao,
   statusDeSituacao,
   totalDoMes,
   ultimosDias,
@@ -118,6 +120,20 @@ describe("nomesCombinam", () => {
   it("não combina nomes sem relação", () => {
     expect(nomesCombinam("Real Mercearia", "Galbier Energia")).toBe(false);
     expect(nomesCombinam("", "Galbier")).toBe(false);
+  });
+});
+
+describe("ordenarPorAtencao", () => {
+  it("parada vem antes de baixo, que vem antes de gerando", () => {
+    const usinas = [
+      { nome: "B", situacao: "gerando" },
+      { nome: "A", situacao: "parada" },
+      { nome: "C", situacao: "baixo" },
+      { nome: "D", situacao: "sem_leitura" },
+    ];
+    expect(ordenarPorAtencao(usinas).map((u) => u.nome)).toEqual(["A", "C", "D", "B"]);
+    expect(prioridadeSituacao(null)).toBe(3);
+    expect(prioridadeSituacao("desconhecida")).toBe(3);
   });
 });
 

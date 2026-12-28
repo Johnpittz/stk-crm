@@ -32,6 +32,7 @@ import {
   History,
   LifeBuoy,
   ShoppingCart,
+  Sun,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { Button } from "@/components/ui/button";
@@ -109,6 +110,13 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
       label: "Clientes",
       icon: Users,
       description: "Gestão de clientes",
+    },
+    {
+      // 28/12/2026 — Projeto Sigma (Solzi): painel próprio, pedido do João
+      href: "/sigma",
+      label: "Sigma",
+      icon: Sun,
+      description: "Usinas monitoradas (Solzi)",
     },
     {
       // Fase 3 / C3 — fila "cadastrar no CRM -> criar na AXS"
@@ -251,6 +259,13 @@ const navItemsPorPerfil: Record<PerfilAtivo, Array<{
       label: "Clientes",
       icon: Users,
       description: "Gestão de clientes",
+    },
+    {
+      // 28/12/2026 — Projeto Sigma (Solzi): painel próprio, pedido do João
+      href: "/sigma",
+      label: "Sigma",
+      icon: Sun,
+      description: "Usinas monitoradas (Solzi)",
     },
     {
       href: "/fila-axs",

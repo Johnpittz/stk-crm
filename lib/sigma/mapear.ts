@@ -35,6 +35,37 @@ export function statusDeSituacao(situacao: string | null | undefined): StatusSig
   return STATUS_DE_SITUACAO[situacao] ?? "Desconhecido";
 }
 
+/**
+ * Prioridade de atenção para ordenar a grade do painel Sigma:
+ * parada primeiro, depois gerando abaixo do esperado, depois as sem
+ * leitura firme e por último as gerando normalmente.
+ */
+const PRIORIDADE_SITUACAO: Record<string, number> = {
+  parada: 0,
+  baixo: 1,
+  sem_leitura: 2,
+  sem_portal: 2,
+  inconclusiva: 2,
+  sem_avaliacao: 3,
+  gerando: 4,
+};
+
+export function prioridadeSituacao(situacao: string | null | undefined): number {
+  if (!situacao) return 3;
+  return PRIORIDADE_SITUACAO[situacao] ?? 3;
+}
+
+/** Ordena as usinas por atenção (quem precisa primeiro) e desempata pelo nome. */
+export function ordenarPorAtencao<T extends { situacao: string | null; nome: string }>(
+  usinas: T[]
+): T[] {
+  return [...usinas].sort(
+    (a, b) =>
+      prioridadeSituacao(a.situacao) - prioridadeSituacao(b.situacao) ||
+      a.nome.localeCompare(b.nome)
+  );
+}
+
 /** Linha de sigma_usinas a partir da usina da API (sem vínculo/observações: são do CRM). */
 export function linhaUsinaDaApi(u: UsinaSolzi, sincronizadoEm: string) {
   return {
