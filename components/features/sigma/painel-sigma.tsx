@@ -21,6 +21,7 @@ import {
   Link2,
   Loader2,
   MapPin,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -40,6 +41,11 @@ import {
   type StatusSigma,
 } from "@/lib/sigma/mapear";
 import type { SigmaLeitura, SigmaUsina } from "@/lib/sigma/tipos";
+import type { PayloadCadastroSigma } from "@/lib/sigma/cadastro";
+import {
+  CadastroForm,
+  type ClienteParaCadastro,
+} from "@/components/features/sigma/cadastro-form";
 
 const BTN =
   "flex items-center gap-1.5 h-8 px-3 text-sm rounded-lg font-medium transition-colors";
@@ -63,6 +69,7 @@ const FILTROS: Array<{ id: StatusSigma | "todas"; label: string }> = [
 interface ClienteMini {
   id: string;
   nome_razao_social: string | null;
+  email: string | null;
   cnpj_cpf: string | null;
   telefone: string | null;
   celular: string | null;
@@ -71,6 +78,39 @@ interface ClienteMini {
   estado: string | null;
   created_at: string | null;
 }
+
+interface SigmaCadastroItem {
+  id: string;
+  cliente_id: string | null;
+  status: "pendente" | "enviando" | "criada" | "erro" | "manual";
+  tentativas: number;
+  erro: string | null;
+  created_at: string;
+  payload: PayloadCadastroSigma;
+}
+
+const COR_FILA: Record<SigmaCadastroItem["status"], { rotulo: string; classe: string }> = {
+  pendente: {
+    rotulo: "Na fila",
+    classe: "bg-white/10 text-white/60 border-white/15",
+  },
+  enviando: {
+    rotulo: "Cadastrando…",
+    classe: "bg-blue-500/15 text-blue-300 border-blue-500/30",
+  },
+  criada: {
+    rotulo: "Cadastrada",
+    classe: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+  },
+  erro: {
+    rotulo: "Erro",
+    classe: "bg-red-500/15 text-red-300 border-red-500/30",
+  },
+  manual: {
+    rotulo: "Atenção manual",
+    classe: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  },
+};
 
 function fmtData(iso: string | null): string {
   if (!iso) return "—";
@@ -96,6 +136,8 @@ export function PainelSigma() {
   const [usinas, setUsinas] = useState<SigmaUsina[]>([]);
   const [clientes, setClientes] = useState<ClienteMini[]>([]);
   const [leituras, setLeituras] = useState<SigmaLeitura[]>([]);
+  const [cadastros, setCadastros] = useState<SigmaCadastroItem[]>([]);
+  const [mostrarForm, setMostrarForm] = useState(false);
   const [filtro, setFiltro] = useState<StatusSigma | "todas">("todas");
   const [obsEditando, setObsEditando] = useState<Record<string, string>>({});
   const [salvandoObs, setSalvandoObs] = useState<string | null>(null);
@@ -108,12 +150,12 @@ export function PainelSigma() {
     setCarregando(true);
     setErro(null);
     try {
-      const [us, cl, le] = await Promise.all([
+      const [us, cl, le, cd] = await Promise.all([
         supabase.from("sigma_usinas").select("*").order("nome"),
         supabase
           .from("clientes")
           .select(
-            "id, nome_razao_social, cnpj_cpf, telefone, celular, whatsapp, cidade, estado, created_at"
+            "id, nome_razao_social, email, cnpj_cpf, telefone, celular, whatsapp, cidade, estado, created_at"
           )
           .order("nome_razao_social"),
         supabase
@@ -121,13 +163,20 @@ export function PainelSigma() {
           .select("*")
           .order("data", { ascending: false })
           .limit(2000),
+        supabase
+          .from("sigma_cadastros")
+          .select("id, cliente_id, status, tentativas, erro, created_at, payload")
+          .order("created_at", { ascending: false })
+          .limit(10),
       ]);
       if (us.error) throw new Error(us.error.message);
       if (cl.error) throw new Error(cl.error.message);
       if (le.error) throw new Error(le.error.message);
+      if (cd.error) throw new Error(cd.error.message);
       setUsinas((us.data ?? []) as SigmaUsina[]);
       setClientes((cl.data ?? []) as ClienteMini[]);
       setLeituras((le.data ?? []) as SigmaLeitura[]);
+      setCadastros((cd.data ?? []) as unknown as SigmaCadastroItem[]);
     } catch (e) {
       setErro(e instanceof Error ? e.message : "Erro ao carregar o Sigma");
     } finally {
@@ -272,23 +321,80 @@ export function PainelSigma() {
             )}
           </p>
         </div>
-        <button
-          onClick={sincronizarAgora}
-          disabled={sincronizando}
-          className={`${BTN} bg-[#3B64CF] text-white hover:bg-[#3357b8] disabled:opacity-50`}
-        >
-          {sincronizando ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          Sincronizar agora
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setMostrarForm((v) => !v)}
+            className={`${BTN} bg-[#3B64CF] text-white hover:bg-[#3357b8]`}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Cadastrar cliente e usina
+          </button>
+          <button
+            onClick={sincronizarAgora}
+            disabled={sincronizando}
+            className={`${BTN} border border-white/10 text-white/70 hover:text-white disabled:opacity-50`}
+          >
+            {sincronizando ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            Sincronizar agora
+          </button>
+        </div>
       </div>
 
       {erro && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
           {erro}
+        </div>
+      )}
+
+      {mostrarForm && (
+        <CadastroForm
+          clientes={clientes as ClienteParaCadastro[]}
+          onCriado={() => {
+            setMostrarForm(false);
+            void carregar();
+          }}
+          onCancelar={() => setMostrarForm(false)}
+        />
+      )}
+
+      {cadastros.length > 0 && (
+        <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+          <p className="text-sm font-medium text-white/80">
+            Cadastros enviados à Solzi pelo robô
+          </p>
+          <div className="mt-3 space-y-2">
+            {cadastros.map((item) => {
+              const st = COR_FILA[item.status];
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/[0.03] px-3 py-2"
+                >
+                  <p className="text-sm">
+                    <span className="text-white">{item.payload.cliente.nome}</span>
+                    <span className="text-white/40">
+                      {" "}
+                      · {item.payload.usina.marca} {item.payload.usina.modelo} ·{" "}
+                      {fmtKwp(item.payload.usina.potencia_kwp)} ·{" "}
+                      {new Date(item.created_at).toLocaleString("pt-BR")}
+                    </span>
+                    {item.erro && (
+                      <span className="block text-xs text-red-300">{item.erro}</span>
+                    )}
+                  </p>
+                  <span
+                    className={`rounded-full border px-2.5 py-1 text-xs font-medium ${st.classe}`}
+                  >
+                    {st.rotulo}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
