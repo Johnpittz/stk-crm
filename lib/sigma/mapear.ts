@@ -66,6 +66,59 @@ export function ordenarPorAtencao<T extends { situacao: string | null; nome: str
   );
 }
 
+/** Campos mínimos de um cliente para montar a linha que o diferencia de homônimos. */
+export interface ClienteDiferencial {
+  cnpj_cpf?: string | null;
+  telefone?: string | null;
+  celular?: string | null;
+  whatsapp?: string | null;
+  cidade?: string | null;
+  estado?: string | null;
+  created_at?: string | null;
+}
+
+/** Formata CPF (11 dígitos) ou CNPJ (14) para leitura; outro formato volta como veio. */
+export function formatarDocumento(valor: string | null | undefined): string | null {
+  if (!valor) return null;
+  const d = valor.replace(/\D/g, "");
+  if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+  if (d.length === 14)
+    return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+  return valor;
+}
+
+/** Formata telefone brasileiro: tira o 55 do começo e põe DDD entre parênteses. */
+export function formatarTelefoneBR(valor: string | null | undefined): string | null {
+  if (!valor) return null;
+  let d = valor.replace(/\D/g, "");
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return valor;
+}
+
+/**
+ * Linha curta que diferencia um cliente de um homônimo na busca de
+ * vínculo (pedido do João, 28/12/2026: dois cadastros "Michele
+ * Swistalski" idênticos na lista). Usa o que o cadastro tiver —
+ * documento, telefone, cidade — e sempre a data do cadastro; quando
+ * não há documento nem telefone, diz isso explicitamente.
+ */
+export function diferencialCliente(c: ClienteDiferencial): string {
+  const partes: string[] = [];
+  const doc = formatarDocumento(c.cnpj_cpf);
+  const tel = formatarTelefoneBR(c.telefone ?? c.celular ?? c.whatsapp);
+  if (doc) partes.push(doc);
+  if (tel) partes.push(tel);
+  if (!doc && !tel) partes.push("sem CPF nem telefone no cadastro");
+  if (c.cidade) partes.push(c.estado ? `${c.cidade}/${c.estado}` : c.cidade);
+  if (c.created_at) {
+    const [a, m, d] = c.created_at.slice(0, 10).split("-");
+    if (a && m && d) partes.push(`desde ${d}/${m}/${a}`);
+  }
+  return partes.join(" · ");
+}
+
 /** Linha de sigma_usinas a partir da usina da API (sem vínculo/observações: são do CRM). */
 export function linhaUsinaDaApi(u: UsinaSolzi, sincronizadoEm: string) {
   return {

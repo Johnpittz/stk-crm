@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
+  diferencialCliente,
   nomesCombinam,
   ordenarPorAtencao,
   statusDeSituacao,
@@ -62,6 +63,13 @@ const FILTROS: Array<{ id: StatusSigma | "todas"; label: string }> = [
 interface ClienteMini {
   id: string;
   nome_razao_social: string | null;
+  cnpj_cpf: string | null;
+  telefone: string | null;
+  celular: string | null;
+  whatsapp: string | null;
+  cidade: string | null;
+  estado: string | null;
+  created_at: string | null;
 }
 
 function fmtData(iso: string | null): string {
@@ -104,7 +112,9 @@ export function PainelSigma() {
         supabase.from("sigma_usinas").select("*").order("nome"),
         supabase
           .from("clientes")
-          .select("id, nome_razao_social")
+          .select(
+            "id, nome_razao_social, cnpj_cpf, telefone, celular, whatsapp, cidade, estado, created_at"
+          )
           .order("nome_razao_social"),
         supabase
           .from("sigma_leituras")
@@ -504,9 +514,14 @@ export function PainelSigma() {
                                   [u.id]: c,
                                 }))
                               }
-                              className="block w-full px-3 py-2 text-left text-sm text-white/80 transition-colors hover:bg-white/5"
+                              className="block w-full px-3 py-2 text-left transition-colors hover:bg-white/5"
                             >
-                              {c.nome_razao_social}
+                              <span className="block text-sm text-white/80">
+                                {c.nome_razao_social}
+                              </span>
+                              <span className="block text-xs text-white/40">
+                                {diferencialCliente(c)}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -531,6 +546,12 @@ export function PainelSigma() {
                       Vincular
                     </button>
                   </div>
+                  {escolhido && (
+                    <p className="mt-1.5 text-xs text-white/40">
+                      Selecionado: {diferencialCliente(escolhido)} — confira
+                      antes de vincular.
+                    </p>
+                  )}
                 </div>
               );
             })}

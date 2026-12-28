@@ -3,6 +3,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  diferencialCliente,
+  formatarDocumento,
+  formatarTelefoneBR,
   janelaLeituras,
   linhasLeiturasDaApi,
   linhaUsinaDaApi,
@@ -134,6 +137,46 @@ describe("ordenarPorAtencao", () => {
     expect(ordenarPorAtencao(usinas).map((u) => u.nome)).toEqual(["A", "C", "D", "B"]);
     expect(prioridadeSituacao(null)).toBe(3);
     expect(prioridadeSituacao("desconhecida")).toBe(3);
+  });
+});
+
+describe("diferencialCliente (homônimos na busca de vínculo)", () => {
+  it("formata CPF e CNPJ", () => {
+    expect(formatarDocumento("12345678901")).toBe("123.456.789-01");
+    expect(formatarDocumento("12345678000195")).toBe("12.345.678/0001-95");
+    expect(formatarDocumento(null)).toBeNull();
+  });
+
+  it("formata telefone com e sem o 55", () => {
+    expect(formatarTelefoneBR("556281598253")).toBe("(62) 8159-8253");
+    expect(formatarTelefoneBR("62981598253")).toBe("(62) 98159-8253");
+    expect(formatarTelefoneBR(null)).toBeNull();
+  });
+
+  it("cadastro vazio se anuncia como vazio, com a data", () => {
+    expect(
+      diferencialCliente({ created_at: "2026-10-18T18:51:36Z" })
+    ).toBe("sem CPF nem telefone no cadastro · desde 18/10/2026");
+  });
+
+  it("cadastro com telefone se diferencia pelo número e pela data", () => {
+    expect(
+      diferencialCliente({
+        telefone: "5562981598253",
+        created_at: "2026-10-19T20:43:31Z",
+      })
+    ).toBe("(62) 98159-8253 · desde 19/10/2026");
+  });
+
+  it("documento e cidade entram na linha quando existem", () => {
+    expect(
+      diferencialCliente({
+        cnpj_cpf: "12345678901",
+        cidade: "Goiânia",
+        estado: "GO",
+        created_at: "2026-01-05T00:00:00Z",
+      })
+    ).toBe("123.456.789-01 · Goiânia/GO · desde 05/01/2026");
   });
 });
 
