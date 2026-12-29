@@ -97,7 +97,8 @@ describe("/clientes/[clienteId] — carga da ficha", () => {
     render(<ClienteDetalhePage />);
     await aguardarFicha();
 
-    expect(screen.getByText("Dados Cadastrais")).toBeTruthy();
+    // "Dados Cadastrais" é a seção E, desde 29/12/2026, também o rótulo da aba
+    expect(screen.getAllByText("Dados Cadastrais").length).toBeGreaterThanOrEqual(1);
     // "Endereço" é o título da seção E o rótulo do campo
     expect(screen.getAllByText("Endereço").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("Dados Energéticos")).toBeTruthy();
@@ -144,15 +145,20 @@ describe("/clientes/[clienteId] — carga da ficha", () => {
 });
 
 describe("/clientes/[clienteId] — abas", () => {
-  it("renderiza as 12 abas da pasta (Usina Própria oculta em 12/12/2026)", async () => {
+  it("renderiza as 10 abas da pasta na ordem de 29/12/2026 (RECIEE, Mercado Livre e Sigma fora da ficha)", async () => {
     render(<ClienteDetalhePage />);
     await aguardarFicha();
     for (const rotulo of [
-      "Dados", "GD", "RECIEE", "Eletroposto", "Sigma Solar", "BESS",
-      "Gestão de Fatura", "Mercado Livre", "Projeto Usina",
-      "Visita Técnica", "Atendimentos", "Ações em Aberto",
+      /^Dados Cadastrais$/i, /^Dados$/i, /^GD$/i, /^Gestão de Fatura$/i,
+      /^Eletroposto$/i, /^BESS$/i, /^Projeto Usina$/i, /^Visita Técnica$/i,
+      /^Atendimentos$/i, /^Ações em Aberto$/i,
     ]) {
-      expect(screen.getByRole("button", { name: new RegExp(rotulo, "i") })).toBeTruthy();
+      expect(screen.getByRole("button", { name: rotulo })).toBeTruthy();
+    }
+    // 28/12: Sigma virou painel no menu; 29/12: RECIEE e Mercado Livre
+    // ocultos por decisão do João (código comentado, dados intactos).
+    for (const oculto of [/RECIEE/i, /Mercado Livre/i, /Sigma Solar/i, /Usina Própria/i]) {
+      expect(screen.queryByRole("button", { name: oculto })).toBeNull();
     }
   });
 
@@ -170,8 +176,8 @@ describe("/clientes/[clienteId] — abas", () => {
     render(<ClienteDetalhePage />);
     await aguardarFicha();
     expect(screen.queryByRole("button", { name: /Usina Própria/i })).toBeNull();
-    // Sem a entrada em TABS, o deep link não é honrado: abre em Dados.
-    expect(screen.getByText(/Dados Cadastrais/i)).toBeTruthy();
+    // Sem a entrada em TABS, o deep link não é honrado: abre em Dados Cadastrais.
+    expect(screen.getAllByText(/Dados Cadastrais/i).length).toBeGreaterThanOrEqual(1);
   });
 
   it("aba Atendimentos consulta a tabela e mostra o estado vazio", async () => {

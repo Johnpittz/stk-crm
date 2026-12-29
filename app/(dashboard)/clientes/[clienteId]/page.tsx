@@ -58,6 +58,7 @@ import {
 } from "lucide-react";
 import { TabLinhaSimples } from "@/components/features/clientes/tabs-linhas";
 import { GfatTab } from "@/components/features/clientes/gfat-tab";
+import { DadosArquivosTab } from "@/components/features/clientes/dados-arquivos-tab";
 import { EstudoUsinaTab } from "@/components/features/usina/estudo-usina-tab";
 import { VisitaTecnicaTab } from "@/components/features/usina/visita-tecnica-tab";
 import { PosVendaUsina } from "@/components/features/usina/pos-venda-usina";
@@ -195,6 +196,7 @@ interface Atendimento {
 
 type TabId =
   | "dados"
+  | "documentos"
   | "gd"
   | "reciee"
   | "eletroposto"
@@ -209,18 +211,27 @@ type TabId =
   | "oportunidades";
 
 const TABS: { id: TabId; label: string; icon: any }[] = [
-  { id: "dados", label: "Dados", icon: User },
+  // 29/12/2026 — nova ordem das abas, decidida pelo João: Dados Cadastrais
+  // primeiro, a nova aba Dados (gaveta única de faturas/documentos) em
+  // segundo, e os módulos na ordem GD → Gestão de Fatura → Eletroposto →
+  // BESS; o restante (Projeto Usina, Visita Técnica, Atendimentos, Ações em
+  // Aberto) fica depois, como estava.
+  { id: "dados", label: "Dados Cadastrais", icon: User },
+  { id: "documentos", label: "Dados", icon: FileText },
   { id: "gd", label: "GD", icon: Zap },
-  { id: "reciee", label: "RECIEE", icon: Shield },
-  // 12/10 — 4 linhas novas (Eletroposto, Sigma Solar, BESS, Gestão de Fatura)
+  { id: "gestao_fatura", label: "Gestão de Fatura", icon: Receipt },
   { id: "eletroposto", label: "Eletroposto", icon: PlugZap },
   // 28/12/2026 — aba "Sigma Solar" SAI da ficha do cliente por decisão
   // do João: o Projeto Sigma virou painel próprio no menu (/sigma).
   // O tipo TabId e a linha "sigma" da pasta ficam (dados intactos).
   { id: "bess", label: "BESS", icon: Battery },
-  { id: "gestao_fatura", label: "Gestão de Fatura", icon: Receipt },
-  // FASE B (17/10) — produtos novos com inserção manual
-  { id: "mercado_livre", label: "Mercado Livre", icon: Store },
+  // 29/12/2026 — abas "RECIEE" e "Mercado Livre" OCULTAS por decisão do
+  // João ("a gente não vai mexer mais com esses dois tipos"): só a exibição
+  // sai da barra, no mesmo molde da Usina Própria abaixo. Os tipos TabId,
+  // as linhas da pasta, os dados e as rotas ficam intactos; sem a entrada
+  // em TABS, o deep link deixa de ser honrado. Para reexibir, recolocar as
+  // entradas { id: "reciee", label: "RECIEE", icon: Shield } e
+  // { id: "mercado_livre", label: "Mercado Livre", icon: Store } nesta lista.
   // 12/12/2026 — aba "Usina Própria" OCULTA por decisão do João ("só esconder
   // por enquanto"): só a exibição sai da barra. O conteúdo (PosVendaUsina +
   // cadastro da linha "usina"), o tipo TabId, os dados e as rotas ficam
@@ -410,6 +421,11 @@ export default function ClienteDetalhePage() {
     setTabLoading(true);
     try {
       switch (tab) {
+        case "documentos": {
+          // Fase A (29/12/2026): a aba Dados é a casca da gaveta única;
+          // a carga dos arquivos entra na Fase B (cliente_arquivos).
+          break;
+        }
         case "gd": {
           const [oppRes, axsRes] = await Promise.all([
             supabase
@@ -801,6 +817,10 @@ export default function ClienteDetalhePage() {
 
         {!tabLoading && activeTab === "dados" && (
           <TabDados cliente={cliente} consumoData={consumoData} geracaoData={geracaoData} hasConsumo={hasConsumo()} hasGeracao={hasGeracao()} maxConsumo={maxConsumo} maxGeracao={maxGeracao} />
+        )}
+
+        {!tabLoading && activeTab === "documentos" && (
+          <DadosArquivosTab clienteId={clienteId} />
         )}
 
         {!tabLoading && activeTab === "gd" && (
